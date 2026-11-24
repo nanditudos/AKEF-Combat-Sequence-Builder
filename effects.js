@@ -47,7 +47,9 @@
     const { owner, now } = context;
     const modifiers = typeof spec.mods === 'function' ? spec.mods(context) : spec.mods;
     const count = typeof spec.count === 'function' ? spec.count(context) : spec.count || 1;
+    const recipients = [];
     const applyTo = (operator, scale = 1) => {
+      recipients.push(operator);
       const scaled = scale === 1 ? modifiers : modifiers.map((m) => ({ ...m, value: m.value * scale }));
       if (spec.armedFor) operator.addArmedStacks(spec.name, count, { modifiers: scaled, duration: spec.duration, maxStacks: spec.maxStacks || 1, armedFor: spec.armedFor }, now);
       else if (spec.maxStacks) operator.addStacks(spec.name, count, { modifiers: scaled, duration: spec.duration, maxStacks: spec.maxStacks }, now);
@@ -61,7 +63,7 @@
       case 'controlled': applyTo(this.controlled); break;
       case 'nonControlled': this.operators.filter((operator) => operator !== this.controlled).forEach((operator) => applyTo(operator)); break;
       case 'classes': this.operators.filter((operator) => spec.classes.includes(operator.definition.class)).forEach((operator) => applyTo(operator)); break;
-      case 'enemy': this.enemy.status.setEffect(spec.name, modifiers, spec.duration, now); break;
+      case 'enemy': this.enemy.status.setEffect(spec.name, modifiers, spec.duration, now); break; // announced below
       case 'team': this.operators.forEach((operator) => applyTo(operator)); break;
       case 'others': others.forEach((operator) => applyTo(operator)); break;
       case 'selfAndOthers': applyTo(owner); others.forEach((operator) => applyTo(operator, spec.othersScale)); break;
@@ -70,6 +72,10 @@
       default: applyTo(owner);
     }
     this.suppressOperatorLog = previousSuppress;
+    if (!spec.armedFor) { // Susceptibility / Amp modifiers announce themselves (armed effects only exist from the next cast on)
+      const caster = this.contextFor(owner, context.event && context.event.source && context.event.source.category);
+      if (spec.to === 'enemy') caster.announceSusceptibility(modifiers); else caster.announceAmp(recipients, modifiers);
+    }
     if (teamScoped) {
       for (let i = 0; i < (spec.maxStacks ? count : 1); i++) this.logEffect('Team', spec.name, { icon: E.iconForModifiers(modifiers), detail: spec.to === 'team' ? '' : spec.to, end: now + spec.duration, stack: Boolean(spec.maxStacks) });
       if (spec.maxStacks) {
@@ -100,4 +106,9 @@
     }
     return [...groups].map(([label, modifiers]) => ({ name: `${consumable.name}: ${label}`, modifiers }));
   };
+
+  operatorMethods.hasEffect = function (name, now) { const effect = this.effects[name]; return Boolean(effect && effect.expires > now); };
+  // batk(multipliers, finalStrikeStagger, { waits, durations }): waits[i] = seconds before hit i lands (default: the whole duration), durations[i] = lock time (default 1)
+  E.batk = (multipliers, stagger, { waits = [], durations = [] } = {}) => multipliers.map((multiplier, i) => ({ multiplier, duration: durations[i] !== undefined ? durations[i] : 1,
+    ...(waits[i] !== undefined ? { wait: waits[i] } : {}), ...(i === multipliers.length - 1 ? { finalStrike: true, stagger, skillPointsRestored: 20 } : {}) }));
 })();

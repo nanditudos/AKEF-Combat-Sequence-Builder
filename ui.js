@@ -77,7 +77,7 @@
   function slotSettings(index) {
     const slot = state.team[index], wrap = el('div', { class: 'cell' });
     const taken = new Set(state.team.filter((other, i) => i !== index && other.op).map((other) => other.op));
-    wrap.append(select([['', '— empty slot —'], ...Object.entries(D.operators).map(([key, op]) => [key, `${op.name} (${op.stars || 6}★)`, taken.has(key)])], slot.op,
+    wrap.append(select([['', '— empty slot —'], ...Object.entries(D.operators).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([key, op]) => [key, `${op.name} (${op.stars || 6}★)`, taken.has(key)])], slot.op,
       (value) => update(() => { slot.op = value; slot.weapon = ''; slot.potential = 0; }), { class: 'opselect' }));
     const operator = D.operators[slot.op];
     if (!operator) return wrap;

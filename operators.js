@@ -119,10 +119,10 @@
     const operator = ability.operator;
     if (operator.stance) {
       operator.stance.ended = true; ability.simulation.endEffect(operator.stance.record);
-      for (const name of ['LiinoStanceAttack', 'LiinoCosmovoiceAmp']) ability.simulation.endEffectsNamed('Team', name);
+      for (const name of ['LiinoStanceAttack', 'LiinoCosmovoiceElectricAmp', 'LiinoCosmovoiceNatureAmp']) ability.simulation.endEffectsNamed('Team', name);
     }
     operator.stance = null;
-    for (const member of ability.simulation.operators) for (const name of ['LiinoStanceAttack', 'LiinoCosmovoiceAmp']) { member.sheet.removeModifiersFrom('effect:' + name); delete member.effects[name]; }
+    for (const member of ability.simulation.operators) for (const name of ['LiinoStanceAttack', 'LiinoCosmovoiceElectricAmp', 'LiinoCosmovoiceNatureAmp']) { member.sheet.removeModifiersFrom('effect:' + name); delete member.effects[name]; }
   };
   const startStance = (ability, name, duration, effects) => {
     endStance(ability);
@@ -177,7 +177,6 @@
         ability.grantTreatment();
         const amp = Math.min(0.60, 0.0004 * ability.operator.sheet.attribute('WIL')) * (potential >= 5 ? 1.2 : 1); // Amp from Will (assumed no base value)
         const stance = startStance(ability, 'Cosmovoice', 15, [['LiinoStanceAttack', [atk(0.10 + (potential >= 1 ? 0.06 : 0))]], ['LiinoCosmovoiceElectricAmp', [mod('Amp', amp, ['Electric'])]], ['LiinoCosmovoiceNatureAmp', [mod('Amp', amp, ['Nature'])]]]);
-        ability.announce('AmpGranted');
         ability.hit({ element: 'Electric', category: 'Ultimate', multiplier: 3.2 * scale }); // Stage Pyrotechnics
         ability.advance(0.5);
         ability.hit({ element: 'Electric', category: 'Ultimate', multiplier: 6.4 * scale }); // Electrifying Extravaganza
@@ -197,7 +196,7 @@
   const willSusceptibility = (ability) => {
     if (arcaneMode(ability.operator) !== 'WIL') return;
     const value = Math.min(0.128, 0.0002 * ability.operator.sheet.attribute('WIL')) + (ability.potential >= 5 ? 0.07 : 0); // live WIL, frozen at application
-    ability.applySusceptibility('Nature', value, 10); ability.applySusceptibility('Cryo', value, 10);
+    ability.applyEnemyEffect('Nature Susceptibility', [mod('Susceptibility', value, ['Nature'])], 10); ability.applyEnemyEffect('Cryo Susceptibility', [mod('Susceptibility', value, ['Cryo'])], 10);
   };
   const explosionMultiplier = (potential) => 1.2 * (potential >= 1 ? 1.3 : 1); // P1 scales the whole combo skill, Explosion included (measured)
   const clusterStrike = ({ owner, simulation }) => {
@@ -228,7 +227,7 @@
           ability.returnSkillPoints(30 + (potential >= 1 ? 10 : 0));
           ability.endImprisonment();
           ability.hit({ element: 'Nature', category: 'ComboSkill', multiplier: explosionMultiplier(potential) }); ability.dealStagger(5); // Explosion (assumed ComboSkill category)
-          ability.applySusceptibility('Nature', 0.04, 2); ability.applySusceptibility('Cryo', 0.04, 2);
+          ability.applyEnemyEffect('Nature Susceptibility', [mod('Susceptibility', 0.04, ['Nature'])], 2); ability.applyEnemyEffect('Cryo Susceptibility', [mod('Susceptibility', 0.04, ['Cryo'])], 2);
           ability.advance(0.5); ability.hit({ element: 'Nature', category: 'ComboSkill', multiplier: 5.0 }); // bonus hits after a short delay (assumed 0.5s, one hit)
         }
       } },
@@ -244,7 +243,7 @@
           const willBonus = Math.min(0.08, (0.08 * operator.sheet.attribute('WIL')) / 640);
           const susceptibility = mode === 'INT' ? 0.04 : 0.04 + willBonus + (potential >= 1 ? 0.06 : 0);
           const duration = mode === 'INT' ? 4 : 6;
-          ability.applySusceptibility('Nature', susceptibility, duration); ability.applySusceptibility('Cryo', susceptibility, duration);
+          ability.applyEnemyEffect('Nature Susceptibility', [mod('Susceptibility', susceptibility, ['Nature'])], duration); ability.applyEnemyEffect('Cryo Susceptibility', [mod('Susceptibility', susceptibility, ['Cryo'])], duration);
           ability.hit({ element: 'Nature', category: 'ComboSkill', multiplier: 0.8 * (potential >= 1 ? 1.3 : 1) }); // 80% = the 4 Tactical Doubles together (one hit)
           ability.dealStagger(5);
           if (mode === 'WIL') { const element = enemyInflictionElement(ability.simulation); if (element) ability.applyInfliction(element, 1); }
@@ -309,7 +308,7 @@
         ability.hit({ element: 'Nature', category: 'Ultimate', multiplier: 7.5 });
         ability.dealStagger(20); ability.applyInfliction('Nature', 1);
         // Arts Susceptibility follows the Vulnerable stacks while the enemy is in the 5s field (re-evaluated per hit)
-        ability.applyDynamicSusceptibility('Arts', 5, (time) => 0.30 + 0.03 * (potential >= 2 ? 2 : 1) * Math.min(4, ability.enemy.status.vulnerableStacks(time) + (potential >= 2 ? 1 : 0)));
+        ability.applyDynamicEnemyEffect('Arts Susceptibility', 5, (time) => [mod('Susceptibility', 0.30 + 0.03 * (potential >= 2 ? 2 : 1) * Math.min(4, ability.enemy.status.vulnerableStacks(time) + (potential >= 2 ? 1 : 0)), ['Arts'])]);
         ability.extendLift(ability.now + 5);
       } },
     },
@@ -348,7 +347,7 @@
           const operator = ability.operator, potential = ability.potential;
 
           ability.hit({ element: 'Physical', category: 'ComboSkill', multiplier: 2.5 }); ability.dealStagger(10);
-          ability.applySusceptibility('Physical', 0.05 + (potential >= 1 ? 0.05 : 0), 16 + (potential >= 1 ? 4 : 0));
+          ability.applyEnemyEffect('Physical Susceptibility', [mod('Susceptibility', 0.05 + (potential >= 1 ? 0.05 : 0), ['Physical'])], 16 + (potential >= 1 ? 4 : 0));
           operator.flags.battleSkillMove = 2; ability.gainUltimateEnergy(10);
           // Vigilant Fury shield (every 60s, 45s at P3); P3: +6% ATK for 20s each time it triggers
           if (ability.now - (operator.flags.shieldAt === undefined ? -Infinity : operator.flags.shieldAt) >= (potential >= 3 ? 45 : 60)) {

@@ -135,15 +135,25 @@
     consumeInfliction(element) { return this.enemy.status.consumeInfliction(element, this); }
     gainUltimateEnergy(amount) { this.operator.receiveUltimateEnergy(amount, this.now); }
     dealStagger(amount) { this.enemy.addStagger(amount * (1 + this.operator.sheet.sum('StaggerEfficiency')), this.now); }
-    applyEffect(name, modifiers, duration, state) { // operator effect; announces Amp gains
+    // ---- Susceptibility / Amp announcements: every call below that applies such a modifier fires the matching events by itself ----
+    // AmpGained { source, operator, element } once per recipient and Amp element; AmpGranted { source } once when somebody OTHER than the caster receives it; SusceptibilityApplied { source, element } per element.
+    announceAmp(recipients, modifiers) {
+      const elements = [...new Set(modifiers.filter((m) => m.stat === 'Amp').map((m) => (m.tags || [])[0]))];
+      if (!elements.length) return;
+      for (const operator of recipients) for (const element of elements) this.simulation.emit('AmpGained', { source: this, operator, element });
+      if (recipients.some((operator) => operator !== this.operator)) this.simulation.emit('AmpGranted', { source: this });
+    }
+    announceSusceptibility(modifiers) {
+      for (const element of new Set(modifiers.filter((m) => m.stat === 'Susceptibility').map((m) => (m.tags || [])[0]))) this.simulation.emit('SusceptibilityApplied', { source: this, element });
+    }
+    applyEffect(name, modifiers, duration, state) { // effect on the caster; fires AmpGained for Amp modifiers
       this.operator.setEffect(name, modifiers, duration, this.now, state);
-      if (modifiers.some((m) => m.stat === 'Amp')) this.simulation.emit('AmpGained', { source: this, element: (modifiers.find((m) => m.stat === 'Amp').tags || [])[0] });
+      this.announceAmp([this.operator], modifiers);
     }
     controlledOperator() { return this.simulation.controlled; }
-    applyEffectTo(target, name, modifiers, duration, state, icon) { // an effect on ANY operator (e.g. the controlled one); announces Amp gains
+    applyEffectTo(target, name, modifiers, duration, state, icon) { // an effect on ANY operator (e.g. the controlled one); fires AmpGained (and AmpGranted for others) for Amp modifiers
       target.setEffect(name, modifiers, duration, this.now, state, icon);
-      const amp = modifiers.find((m) => m.stat === 'Amp');
-      if (amp) this.simulation.emit('AmpGained', { source: this, operator: target, element: (amp.tags || [])[0] });
+      this.announceAmp([target], modifiers);
     }
     removeEffect(target, name) { target.sheet.removeModifiersFrom('effect:' + name); delete target.effects[name]; this.simulation.endEffectsNamed(target.name, name); }
     applyProtection(target, value, duration) { // 'Protected' on an operator; fires ProtectionApplied (Eternal Xiranite)
@@ -154,25 +164,19 @@
       this.applyEffectTo(target, 'Shield', [], duration, { amount }, 'Generic_Defense');
       this.simulation.emit('ShieldApplied', { source: this, target, amount });
     }
-    applyEnemyEffect(name, modifiers, duration, announce = []) { // announce: susceptibility elements to fire SusceptibilityApplied for
+    applyEnemyEffect(name, modifiers, duration) { // any enemy debuff; Susceptibility modifiers fire SusceptibilityApplied by themselves (one event per element)
       this.enemy.status.setEffect(name, modifiers, duration, this.now);
-      for (const element of announce) this.simulation.emit('SusceptibilityApplied', { source: this, element });
+      this.announceSusceptibility(modifiers);
     }
-    applyDynamicEnemyEffect(name, duration, compute, announce = []) { // compute(time) -> modifiers, re-evaluated at every hit
+    applyDynamicEnemyEffect(name, duration, compute) { // compute(time) -> modifiers, re-evaluated at every hit; the elements are read from compute(now)
       this.enemy.status.setDynamicEffect(name, duration, compute);
-      for (const element of announce) this.simulation.emit('SusceptibilityApplied', { source: this, element });
+      this.announceSusceptibility(compute(this.now));
     }
-    applySusceptibility(element, value, duration) { // element: 'Physical' | 'Arts' | 'Heat' ...
-      this.enemy.status.setEffect('Susceptibility:' + element, [{ stat: 'Susceptibility', value, tags: [element] }], duration, this.now);
-      this.simulation.logEffect('Enemy', element + ' Susceptibility', { end: this.now + duration, icon: E.susceptibilityIcon(element) });
-      this.simulation.emit('SusceptibilityApplied', { source: this, element });
-    }
-    // Event-only statuses (no mechanics yet): OriginiumCrystalsApplied, ImmobilizationApplied, WeaknessApplied, LinkGranted, AmpGranted
-    applyDynamicSusceptibility(element, duration, valueAt) { // value re-evaluated at every hit while active
-      this.enemy.status.setDynamicEffect('Susceptibility:' + element, duration, (time) => [{ stat: 'Susceptibility', value: valueAt(time), tags: [element] }]);
-      this.simulation.logEffect('Enemy', element + ' Susceptibility', { end: this.now + duration, icon: E.susceptibilityIcon(element) });
-      this.simulation.emit('SusceptibilityApplied', { source: this, element });
-    }
+    /** @deprecated use applyEnemyEffect(element + ' Susceptibility', [mod('Susceptibility', value, [element])], duration) - same behaviour (same-element Susceptibility is replaced), one instruction for every effect. */
+    applySusceptibility(element, value, duration) { this.applyEnemyEffect(element + ' Susceptibility', [{ stat: 'Susceptibility', value, tags: [element] }], duration); }
+    // Event-only statuses (no mechanics yet): OriginiumCrystalsApplied, ImmobilizationApplied, WeaknessApplied, LinkGranted
+    /** @deprecated use applyDynamicEnemyEffect(element + ' Susceptibility', duration, (time) => [mod('Susceptibility', valueAt(time), [element])]). */
+    applyDynamicSusceptibility(element, duration, valueAt) { this.applyDynamicEnemyEffect(element + ' Susceptibility', duration, (time) => [{ stat: 'Susceptibility', value: valueAt(time), tags: [element] }]); }
     announce(type, details = {}) { this.simulation.emit(type, { source: this, ...details }); }
     grantTreatment(targets) { this.simulation.emit('TreatmentGranted', { source: this, targets: targets || this.simulation.operators }); }
     spendUltimateEnergy(baseCost) { // cost includes Ultimate Energy Cost modifiers; shortfall only warns
@@ -184,16 +188,26 @@
     enterForm(name, duration) { this.simulation.logEffect(this.operator.name, 'Form: ' + name, { end: this.now + duration }); Object.assign(this.operator, { form: name, formUntil: this.now + duration, basicAttackIndex: 0 }); }
     // Hits of one cast can be spread over time WITHOUT delaying anything else: the whole script resolves at cast start, advance() only moves the timestamp of what follows.
     advance(seconds) { this.timeOffset = (this.timeOffset || 0) + seconds; this.simulation.virtualOffset = this.timeOffset; }
-    // Random outcomes [{ p, kind: 'effect'|'damage'|'heal', ...payload }]. Mean mode averages what can be averaged (weights = chances); median mode takes the most likely
-    // outcome(s), equal chances still averaged. Outcomes that cannot be averaged (different effects) always use the median; ties pick Effects > Damage > Heal.
+    // Random outcomes [{ p, kind: 'effect'|'damage'|'heal', priority?, ...payload }].
+    //  - Same kind + averageable: mean mode averages everything (weights = chances); median mode takes the most likely outcome(s), equal chances still averaged.
+    //  - Different kinds (or averageable = false): ALWAYS a single outcome (median): the most likely; ties go to the highest `priority` (then Effect > Damage > Heal).
     resolveRandom(outcomes, averageable = true) {
       const total = outcomes.reduce((sum, o) => sum + o.p, 0), best = Math.max(...outcomes.map((o) => o.p));
-      if (averageable && this.simulation.criticalMode !== 'median') return outcomes.map((outcome) => ({ outcome, weight: outcome.p / total }));
-      const top = outcomes.filter((o) => o.p >= best - 1e-9);
-      if (averageable) return top.map((outcome) => ({ outcome, weight: 1 / top.length }));
-      const order = { effect: 0, damage: 1, heal: 2 };
-      return [{ outcome: top.sort((a, b) => (order[a.kind] ?? 3) - (order[b.kind] ?? 3))[0], weight: 1 }];
+      const mixedKinds = new Set(outcomes.map((o) => o.kind)).size > 1, top = outcomes.filter((o) => o.p >= best - 1e-9);
+      if (!mixedKinds && averageable) {
+        if (this.simulation.criticalMode !== 'median') return outcomes.map((outcome) => ({ outcome, weight: outcome.p / total }));
+        return top.map((outcome) => ({ outcome, weight: 1 / top.length }));
+      }
+      const order = { effect: 0, damage: 1, heal: 2 }, priority = (o) => (o.priority === undefined ? -Infinity : o.priority);
+      return [{ outcome: [...top].sort((x, y) => priority(y) - priority(x) || (order[x.kind] ?? 3) - (order[y.kind] ?? 3))[0], weight: 1 }];
     }
+    // Effects on any operator (target = an operator object: ability.operator, ability.controlledOperator(), simulation.operators[i] ...)
+    addStacks(target, name, count, spec) { target.addStacks(name, count, spec, this.now); this.announceAmp([target], spec.modifiers || []); } // spec: { modifiers, duration, maxStacks }
+    stackCount(target, name) { return target.stackCount(name, this.now); }
+    consumeStacks(target, name, count = Infinity) { return target.consumeStacks(name, count, this.now); } // returns how many were consumed
+    hasEffect(target, name) { return target.hasEffect(name, this.now); }
+    effectState(target, name) { return target.hasEffect(name, this.now) ? target.effects[name].state : null; }
+    openComboWindow(target = this.operator) { target.comboWindowUntil = this.now + COMBO_WINDOW; } // trigger a combo skill from inside a script
     grantLink(count, duration) { this.team.addLink(count, duration, this.now); this.simulation.emit('LinkGranted', { source: this }); }
     applySlow(duration) { this.enemy.status.applySlow(this, duration); }
     applyWeakness(duration) { this.enemy.status.applyWeakness(this, duration); }
@@ -410,6 +424,7 @@
         ability.lockFor(duration); operator.basicAttackIndex = 0; ability.setLabel(isFinisher ? 'Finisher' : 'Dive Attack');
         if (isFinisher) this.enemy.finisherUsed = true;
         this.runAbility((function* () {
+          yield ability.wait(spec.wait !== undefined ? spec.wait : duration); // kit.finisher / kit.dive may set `wait`
           ability.hit({ element: kit.basicAttackElement, category: 'BasicAttack', subtype: isFinisher ? 'Finisher' : 'Dive', multiplier: spec.multiplier || (isFinisher ? 9 : 1.8) });
           if (isFinisher) ability.restoreSkillPoints(ability.enemy.data.finisherSP || 0);
           ability.simulation.emit(isFinisher ? 'Finisher' : 'DiveAttack', { source: ability });
@@ -425,6 +440,7 @@
         operator.lastAttackEnd = start + attack.duration;
         ability.lockFor(attack.duration);
         this.runAbility((function* () {
+          yield ability.wait(attack.wait !== undefined ? attack.wait : attack.duration); // wait, THEN damage + effects (sequence entries may set `wait`)
           ability.hit({ element: kit.basicAttackElement, category: 'BasicAttack', subtype: attack.finalStrike ? 'FinalStrike' : undefined, multiplier: attack.multiplier });
           if (attack.finalStrike && isControlled) {
             const finalStrike = { source: ability, staggerBonus: 0 }; // triggers may add stagger bonus

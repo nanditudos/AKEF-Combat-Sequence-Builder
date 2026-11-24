@@ -27,7 +27,7 @@ def modifiers(name, raw):
 rows = list(csv.reader(open(sys.argv[1], encoding='cp1252', newline='')))[1:]
 print("// GENERATED from Weapons.csv by weapons_csv_to_js.py. Stats only; triggers are in weapon-effects.js.\n(function () {\n  const { mod, mods } = globalThis.Endfield;")
 print("  const weapons = (Endfield.data.weapons = Endfield.data.weapons || {});")
-print("  const weapon = (name, stars, type, baseAttack, modifiers, specialName, specialText) =>\n    (weapons[name.replace(/[^A-Za-z0-9]/g, '')] = { name, stars, type, baseAttack, modifiers: modifiers.flat(), specialName, specialText, triggers: [], verified: false });")
+print("  const weapon = (name, stars, type, baseAttack, modifiers, specialName, specialText) =>\n    (weapons[name.replace(/[^A-Za-z0-9]/g, '')] = { name, stars, type: type === 'Handcanon' ? 'Handcannon' : type, baseAttack, modifiers: modifiers.flat(), specialName, specialText, triggers: [], verified: false });")
 for r in rows:
     r = [c.replace('â€™', "'").replace('’', "'") for c in r]  # file is mixed UTF-8 / cp1252
     mods = []

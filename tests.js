@@ -332,6 +332,18 @@ Endfield.testsDone = (async function () {
   r.run([script(0, function* (a) { a.applySusceptibility('Arts', 0.1, 5); })]);
   check('set: Eternal Xiranite gives OTHER teammates +16% when the wearer applies Susceptibility', sheetBonus(r, 1, 'DamageBonus') * 100 + sheetBonus(r, 0, 'DamageBonus'), 16 + 0, 1e-9);
 
+  // Susceptibility / Amp events are thrown by the effect calls themselves (any source)
+  const eventCount = (run, type) => run.eventLog.filter((e) => e.type === type).length;
+  r = crew([me('ZhuangFangyi', { gearPieces: set3('Eternal Xiranite') }), me('Perlica')]);
+  r.run([script(0, function* (a) { a.applyEnemyEffect('Focus', [E.mod('Susceptibility', 0.1, ['Electric']), E.mod('Susceptibility', 0.1, ['Heat'])], 10); }, { lock: 1 })]);
+  check('events: applyEnemyEffect with 2 Susceptibility elements -> 2 SusceptibilityApplied (and the set reacts)', eventCount(r, 'SusceptibilityApplied') * 100 + Math.round(sheetBonus(r, 1, 'DamageBonus') * 100), 216, 1e-9);
+  r = crew([me('ZhuangFangyi'), me('Perlica')]);
+  r.run([script(0, function* (a) { a.simulation.giveEffect(E.dsl.give('team', 'T', [E.mod('Amp', 0.1, ['Electric']), E.mod('Amp', 0.1, ['Heat'])], 5), { owner: a.operator, now: a.now, event: {} }); }, { lock: 1 })]);
+  check('events: team Amp effect -> AmpGained per recipient and element, AmpGranted once', eventCount(r, 'AmpGained') * 10 + eventCount(r, 'AmpGranted'), 41);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.applyEffect('Solo', [E.mod('Amp', 0.1, ['Electric'])], 5, {}); }, { lock: 1 })]);
+  check('events: Amp on the caster alone -> AmpGained, no AmpGranted', eventCount(r, 'AmpGained') * 10 + eventCount(r, 'AmpGranted'), 10);
+
   // In-game calibration (your measurements)
   const perlicaGear = ['Qingbo Light Armor', 'Eternal Xiranite Gloves T1', 'Qingbo Cask', 'Qingbo Cask'].map((n) => d.gear.byName(n));
   r = crew([{ operator: O.Perlica, potential: 5, weapon: d.weapons.WildWanderer, gearPieces: perlicaGear }]);
@@ -374,11 +386,15 @@ Endfield.testsDone = (async function () {
   // Sequencing fixes: effects resolve at cast start, persistence, team effects, labels, controlled operator
   r = crew([me('ZhuangFangyi'), me('Perlica')]);
   r.run([...basicAttacks(0, 5), step(1, 'ComboSkill')]);
-  check('sequencing: Perlica combo right after Fangyi Final Strike needs no padding (no warning)', warned(r, /combo/), 0);
-  check('sequencing: Perlica combo starts at the Final Strike BATK start (4s), not after it', r.timeline[5].start, 4);
+  check('sequencing: the Final Strike lands at the END of its attack, so a combo cast in parallel warns (the "Perlica problem" is the correct behavior)', warned(r, /combo/), 1);
+  const parallelStart = r.timeline[5].start;
+  r = crew([me('ZhuangFangyi'), me('Perlica')]);
+  r.run([...basicAttacks(0, 5), step(1, 'ComboSkill', { extraDelay: 1 })]);
+  check('sequencing: with 1s of delay the combo finds its window open', warned(r, /combo/), 0);
+  check('sequencing: a parallel cast starts together with the Final Strike BATK (4s)', parallelStart, 4);
   r = crew([me('ZhuangFangyi', { startUltimateEnergy: 240 }), me('Perlica')]);
-  r.run([step(0, 'Ultimate'), ...basicAttacks(0, 3), step(1, 'ComboSkill')]);
-  check('sequencing: also in Fangyi ult form (3rd attack is the Final Strike)', warned(r, /combo/), 0);
+  r.run([step(0, 'Ultimate'), ...basicAttacks(0, 3), step(1, 'ComboSkill', { extraDelay: 1 })]);
+  check('sequencing: also in Fangyi ult form (3rd attack is the Final Strike) with 1s of delay', warned(r, /combo/), 0);
   check('class: Fangyi is a Striker (no Messenger\'s Song efficiency)', ((x) => { x.run([]); const f = x.operators[1], p = x.operators[2]; f.sheet.currentTime = 0; p.sheet.currentTime = 0; return Math.round(f.sheet.sum('UltimateEfficiency') * 100) * 100 + Math.round(p.sheet.sum('UltimateEfficiency') * 100); })(crew([me('Gilberta'), me('ZhuangFangyi'), me('Perlica')])), 7);
   state = B.defaultState(); state.team[1] = B.newSlot('Liino', '', []); state.actions = [{ slot: 1, action: 'BattleSkill', extraDelay: 0 }, { slot: 1, action: 'BasicAttack', extraDelay: 0 }, { slot: 1, action: 'BattleSkill', extraDelay: 0 }];
   view = B.simulate(state);
@@ -469,9 +485,9 @@ Endfield.testsDone = (async function () {
   const p4 = (potential) => { const x = crew([me('ZhuangFangyi', { potential, startUltimateEnergy: 240 })]); x.run([step(0, 'Ultimate'), step(0, 'BasicAttack')]); return x; };
   check('Fangyi: P5 deals MORE than P4 (Ignore Resistance 15 during the form) and has no separate effect', p4(5).damageLog.find((h) => h.category === 'BasicAttack').damage / p4(4).damageLog.find((h) => h.category === 'BasicAttack').damage * 100 + (p4(5).effectTimeline.some((e) => e.name === 'EmpyreanResistance') ? 1 : 0), 115, 1e-6);
   check('roman numerals', E.roman(1) + E.roman(2) + E.roman(4) + E.roman(9) + E.roman(14) === 'IIIIVIXXIV' ? 1 : 0, 1);
-  check('icons: element Amp / Arts Amp / mixed Amp', [E.iconForModifiers([E.mod('Amp', 0.1, ['Electric'])]), E.iconForModifiers([E.mod('Amp', 0.1, ['Arts'])]), E.iconForModifiers([E.mod('Amp', 0.1, ['Electric']), E.mod('Amp', 0.1, ['Nature'])])].join() === 'Electric_Amp,Arts_Amp,Generic_Amp' ? 1 : 0, 1);
+  check('icons: element Amp / Arts Amp / several elements = Arts Amp', [E.iconForModifiers([E.mod('Amp', 0.1, ['Electric'])]), E.iconForModifiers([E.mod('Amp', 0.1, ['Arts'])]), E.iconForModifiers([E.mod('Amp', 0.1, ['Electric']), E.mod('Amp', 0.1, ['Nature'])])].join() === 'Electric_Amp,Arts_Amp,Arts_Amp' ? 1 : 0, 1);
   check('icons: single-element damage bonus / damage taken, Arts, crit, defence, default', [E.iconForModifiers([E.mod('DamageBonus', 0.1, ['Electric', 'BattleSkill'])]), E.iconForModifiers([E.mod('DamageTaken', 0.1, ['Physical'])]), E.iconForModifiers([E.mod('DamageTaken', 0.1, ['Arts'])]),
-    E.iconForModifiers([E.mod('CriticalRate', 0.1)]), E.iconForModifiers([E.mod('DEFBonus', 0.1)]), E.iconForModifiers([E.mod('ATKBonus', 0.1)]), E.iconForModifiers([E.mod('DamageBonus', 0.1, ['Cryo']), E.mod('DamageBonus', 0.1, ['Nature'])])].join() === 'Generic_Electric,Generic_Physical,Generic_Physical,Critical,Generic_Defense,Generic_Attack,Generic_Attack' ? 1 : 0, 1);
+    E.iconForModifiers([E.mod('CriticalRate', 0.1)]), E.iconForModifiers([E.mod('DEFBonus', 0.1)]), E.iconForModifiers([E.mod('ATKBonus', 0.1)]), E.iconForModifiers([E.mod('DamageBonus', 0.1, ['Cryo']), E.mod('DamageBonus', 0.1, ['Nature'])])].join() === 'Generic_Electric,Generic_Physical,Arts_DamageTaken,Generic_Attack,Generic_Defense,Generic_Attack,Generic_Attack' ? 1 : 0, 1);
   check('icons: susceptibility mapping', [E.susceptibilityIcon('Heat'), E.susceptibilityIcon('Physical'), E.susceptibilityIcon('Arts'), E.susceptibilityIcon('Other')].join() === 'Heat_Susceptibility,Physical_Susceptibility,Arts_Susceptibility,Generic_Susceptibility' ? 1 : 0, 1);
   view = B.simulate(B.defaultState());
   check('builder: Force of Nature carries the Electric_Amp icon', (view.rows[0].effects[0].find((e) => e.name === 'ForceOfNature') || {}).icon === 'Electric_Amp' ? 1 : 0, 1);
@@ -584,6 +600,36 @@ Endfield.testsDone = (async function () {
   view = B.simulate(state);
   check('display: an effect applied 3s after the cast is NOT shown on the cast row, only from the row where it exists', (view.rows[0].effects[5].some((e) => e.name === 'Nature Infliction') ? 10 : 0) + (view.rows[1].effects[5].some((e) => e.name === 'Nature Infliction') ? 1 : 0), 1);
   delete O.TestWaiter;
+
+  // Timing of BATK / Finisher / Dive, random outcomes, stack API, manual triggers
+  r = crew([me('ZhuangFangyi')]); r.run([step(0, 'BasicAttack')]);
+  check('BATK: damage lands at the END of the attack (1s)', r.damageLog[0].time, 1);
+  const waitsOperator = { ...O.Estella, name: 'Waits', kit: { ...O.Estella.kit, basicAttackSequence: E.batk([0.5, 0.6], 10, { waits: [0.3, 0.4], durations: [0.8, 0.9] }), finisher: { multiplier: 9, duration: 2, wait: 0.6 }, dive: { wait: 0.25 } } };
+  r = new E.Simulation({ team: [{ operator: waitsOperator, potential: 0, gearPieces: [] }], enemy: d.enemies.TestDummy, setBonuses: {}, criticalMode: 'never' });
+  r.run([step(0, 'BasicAttack'), step(0, 'BasicAttack'), step(0, 'DiveAttack')]);
+  check('per-operator timings: wait before the hit, separate lock duration; Dive wait', r.damageLog.map((h) => h.time.toFixed(2)).join() === '0.30,1.20,1.95' ? 1 : 0, 1);
+  const kindsOutcomes = [{ p: 0.4, kind: 'effect', priority: 1 }, { p: 0.6, kind: 'damage', priority: 2 }];
+  const pick = (mode, outcomes, averageable) => { const x = crew([me('ZhuangFangyi')], d.enemies.TestDummy, { criticalMode: mode }); return x.contextFor(x.operators[0], 'BattleSkill').resolveRandom(outcomes, averageable); };
+  check('random: different kinds give ONE outcome even in mean mode with averageable true (the most likely)', pick('mean', kindsOutcomes, true).length * 10 + pick('mean', kindsOutcomes, true)[0].outcome.priority, 12);
+  check('random: equal chances, different kinds -> the highest priority wins (even over Effect)', pick('mean', [{ p: 0.5, kind: 'effect', priority: 1 }, { p: 0.5, kind: 'damage', priority: 2 }])[0].outcome.kind === 'damage' ? 1 : 0, 1);
+  check('random: same kind still averages in mean mode', pick('mean', [{ p: 0.25, kind: 'damage' }, { p: 0.75, kind: 'damage' }]).length, 2);
+  r = crew([me('ZhuangFangyi')]);
+  let seen = {};
+  r.run([script(0, function* (a) {
+    const op = a.operator;
+    a.addStacks(op, 'Marks', 2, { modifiers: [E.dsl.atk(0.1)], duration: 20, maxStacks: 3 });
+    seen.count = a.stackCount(op, 'Marks'); seen.consumed = a.consumeStacks(op, 'Marks', 1); seen.after = a.stackCount(op, 'Marks');
+    a.applyEffect('Buff', [E.dsl.atk(0.05)], 10, { x: 5 }); seen.has = a.hasEffect(op, 'Buff'); seen.state = a.effectState(op, 'Buff').x; seen.hasNot = a.hasEffect(op, 'Nope');
+    seen.all = a.consumeStacks(op, 'Marks'); seen.end = a.stackCount(op, 'Marks');
+  })]);
+  check('stack API: add / count / consume one / consume all, hasEffect, effectState', [seen.count, seen.consumed, seen.after, seen.has, seen.state, seen.hasNot, seen.all, seen.end].join() === '2,1,1,true,5,false,1,0' ? 1 : 0, 1);
+  const customOperator = { ...O.Estella, name: 'Custom', kit: { ...O.Estella.kit, comboSkill: { ...O.Estella.kit.comboSkill, windowTriggers: [{ on: 'MyOwnEvent' }] } } };
+  r = new E.Simulation({ team: [{ operator: customOperator, potential: 0, gearPieces: [] }], enemy: d.enemies.TestDummy, setBonuses: {}, criticalMode: 'never' });
+  r.run([script(0, function* (a) { a.announce('MyOwnEvent'); }), step(0, 'ComboSkill')]);
+  check('manual trigger: ability.announce(customEvent) opens a combo window listening to it', warned(r, /window/), 0);
+  r = new E.Simulation({ team: [{ operator: O.Estella, potential: 0, gearPieces: [] }], enemy: d.enemies.TestDummy, setBonuses: {}, criticalMode: 'never' });
+  r.run([script(0, function* (a) { a.openComboWindow(); }), step(0, 'ComboSkill')]);
+  check('manual trigger: ability.openComboWindow() opens it directly', warned(r, /window/), 0);
 
   // Calibration against the game (reported, not pass/fail): Fangyi P0, BS with 0 blades, weapon Electric 25.6%.
   const calibrationSheet = E.buildStatSheet({ operator: d.operators.ZhuangFangyi, potential: 0, weapon: currentWeapon,
