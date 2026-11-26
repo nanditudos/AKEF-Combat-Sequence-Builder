@@ -60,3 +60,4 @@ main { height: 100vh; display: flex; flex-direction: column; overflow-x: auto; o
 .head { flex: none; max-height: 58vh; overflow-y: scroll; overflow-x: hidden; } /* scroll track kept so the columns line up with the timeline */
 .timeline { flex: 1; min-height: 120px; overflow-y: scroll; overflow-x: hidden; }
 .timeline .row:nth-child(even) { background: #110f19; }
+.adds button.own { border-color: var(--gold); color: var(--gold); }

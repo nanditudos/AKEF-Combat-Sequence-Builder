@@ -140,9 +140,9 @@
   function chip(row) {
     const { entry, record } = row, invalid = !record || record.invalid;
     const percent = (m) => Number((m * 100).toFixed(1));
-    const tip = row.hits.map((h) => `${h.time.toFixed(2)} s ${HIT_LABEL[h.subtype] || HIT_LABEL[h.category] || h.category} ${percent(h.multiplier)}% = ${fmt(h.damage)} ${h.element || ''}`).join('\n');
+    const tip = row.hits.map((h) => `${h.time.toFixed(2)} s ${h.label || HIT_LABEL[h.subtype] || HIT_LABEL[h.category] || h.category} ${percent(h.multiplier)}% = ${fmt(h.damage)} ${h.element || ''}`).join('\n');
     return el('div', { class: 'chip' + (invalid ? ' invalid' : ''), title: tip },
-      el('b', {}, row.label || DEFAULT_LABEL[entry.action] || entry.action),
+      el('b', {}, row.label || DEFAULT_LABEL[entry.action] || B.actionLabel(D.operators[(state.team[entry.slot] || {}).op], entry.action) || entry.action),
       row.damage > 0 ? el('span', { class: 'dmg' }, fmt(row.damage)) : null,
       invalid ? el('span', { class: 'reason' }, record ? record.invalid : 'empty slot') : null,
       el('span', { class: 'ctl' },
@@ -167,7 +167,7 @@
       const cell = el('div', { class: 'cell ' + COLUMN_CLASS[column] });
       if (column < 4) {
         const bar = el('div', { class: 'adds' });
-        for (const [action, label] of B.ACTIONS) bar.append(el('button', { disabled: !state.team[column].op, title: action, onclick: () => update(() => { scrollToEnd = true; state.actions.push({ slot: column, action, extraDelay: 0 }); }) }, label));
+        for (const [action, label] of B.actionsFor(D.operators[state.team[column].op])) bar.append(el('button', { disabled: !state.team[column].op, class: action.startsWith(B.OPERATOR_ACTION_PREFIX) ? 'own' : null, title: action.startsWith(B.OPERATOR_ACTION_PREFIX) ? label + ' (operator action)' : action, onclick: () => update(() => { scrollToEnd = true; state.actions.push({ slot: column, action, extraDelay: 0 }); }) }, label));
         cell.append(bar);
       } else if (column === 5) { // scenario events of the enemy
         const bar = el('div', { class: 'adds' });
@@ -220,7 +220,47 @@
       buildLines(build.genome), el('button', { onclick: () => { E.optimizer.applyBuild(state, build.genome); render(); } }, 'Apply'))));
     return box;
   }
-  const sidebar = () => el('aside', {}, el('h2', {}, 'Optimizer'),
+  // ---------- saving / loading a sequence ----------
+  const io = { message: null, bad: false };
+  const SEQUENCE_TYPES = [{ description: 'Endfield sequence (.akefseq)', accept: { 'application/json': ['.akefseq'] } }];
+  const ioNote = (text, bad = false) => { io.message = text; io.bad = bad; refreshSidebar(); };
+  async function exportSequence() {
+    const text = B.sequenceToText(state);
+    try {
+      if (window.showSaveFilePicker) { // Chromium: a real save dialog that suggests sequence.akefseq
+        const handle = await window.showSaveFilePicker({ suggestedName: B.SEQUENCE_FILE_NAME, types: SEQUENCE_TYPES });
+        const writable = await handle.createWritable(); await writable.write(text); await writable.close();
+        return ioNote('Saved ' + handle.name);
+      }
+    } catch (error) { if (error && error.name === 'AbortError') return; } // cancelled; any other failure falls back to a plain download
+    const link = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: B.SEQUENCE_FILE_NAME });
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    ioNote('Downloaded ' + B.SEQUENCE_FILE_NAME);
+  }
+  function loadSequenceText(text, name) {
+    const parsed = B.parseSequence(text);
+    if (parsed.error) return ioNote(`${name}: ${parsed.error}`, true);
+    if (!confirm('Loading a sequence replaces the current operators, equipment and actions. The current sequence will be lost. Continue?')) return;
+    B.applySequence(state, parsed);
+    io.message = `Loaded ${name}` + (parsed.notices.length ? '\n' + parsed.notices.join('\n') : ''); io.bad = parsed.notices.length > 0;
+    render();
+  }
+  async function importSequence() {
+    try {
+      if (window.showOpenFilePicker) { // .akefseq is offered first; "All files" stays available for renamed copies
+        const [handle] = await window.showOpenFilePicker({ types: SEQUENCE_TYPES, multiple: false });
+        return loadSequenceText(await (await handle.getFile()).text(), handle.name);
+      }
+    } catch (error) { if (error && error.name === 'AbortError') return; }
+    const input = el('input', { type: 'file', accept: '.akefseq,.json,application/json' });
+    input.addEventListener('change', async () => { const file = input.files[0]; if (file) loadSequenceText(await file.text(), file.name); });
+    input.click();
+  }
+  const sequencePanel = () => el('div', { class: 'seq-io' }, el('h2', {}, 'Sequence'),
+    el('p', {}, 'Save or load operators, equipment and actions. Enemy, crit mode and optimizer settings are not included.'),
+    el('div', {}, el('button', { onclick: exportSequence }, 'Export'), ' ', el('button', { onclick: importSequence }, 'Import')),
+    io.message ? el('div', { class: io.bad ? 'bad' : 'dim', style: 'white-space: pre-wrap' }, io.message) : null, el('hr'));
+  const sidebar = () => el('aside', {}, sequencePanel(), el('h2', {}, 'Optimizer'),
     el('p', {}, 'Optimizes armor, gloves, kits and consumable of every operator for the team damage of this sequence. Locked parts, weapons, tacticals and potentials stay.'),
     field('Pop.', numberInput(opt.config.population, (v) => { opt.config.population = Math.max(6, Math.round(v)); }, { min: 6 })),
     field('Gen.', numberInput(opt.config.generations, (v) => { opt.config.generations = Math.max(0, Math.round(v)); }, { min: 0 })),

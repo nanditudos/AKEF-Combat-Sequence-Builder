@@ -25,7 +25,8 @@
     }
   }
 
-  // instance: { element, category, subtype?, multiplier, statusKind?, linkStacks?, extraTags? }
+  // instance: { element, category, subtype?, multiplier, statusKind?, linkStacks?, extraTags?, susceptibilityScale? }
+  //   susceptibilityScale: { Cryo: 1.5 } = the enemy's Susceptibility whose first tag is that element counts that many times for this hit only
   //   category: BasicAttack | BattleSkill | ComboSkill | Ultimate | Status
   //   subtype:  FinalStrike | Finisher | Dive | DoT | ArtsBurst | ArtsReaction | PhysicalStatus | Shatter
   // attacker: StatSheet.snapshot()   enemy: { tier, defense, resistance:{}, staggered,
@@ -63,7 +64,9 @@
       finisher: instance.subtype === 'Finisher' ? FINISHER_MULTIPLIER[enemy.tier] : 1,
       link: linkTable && instance.linkStacks ? 1 + linkTable[Math.min(4, instance.linkStacks)] : 1,
       weakness,
-      susceptibility: 1 + sumEnemy('Susceptibility'),
+      susceptibility: 1 + (instance.susceptibilityScale
+        ? (enemy.modifiers || []).filter((m) => m.stat === 'Susceptibility' && (!m.tags || m.tags.every((t) => tags.includes(t)))).reduce((sum, m) => sum + m.value * (instance.susceptibilityScale[(m.tags || [])[0]] ?? 1), 0)
+        : sumEnemy('Susceptibility')),
       damageTaken: 1 + sumEnemy('DamageTaken'),
       damageReduction,
       protection: 1 - (protections.length ? Math.max(...protections) : 0),

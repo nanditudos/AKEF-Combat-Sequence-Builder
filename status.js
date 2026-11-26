@@ -29,6 +29,7 @@
     reaction(name, time = this.sim.now) { const r = this.reactions[name]; return r && r.expires > time ? r : null; }
     reactionLevel(name, time = this.sim.now) { const r = this.reaction(name, time); return r ? r.level : 0; }
     vulnerableStacks(time = this.sim.now) { return this.vulnerable.expires > time ? this.vulnerable.stacks : 0; }
+    hasBreach(time = this.sim.now) { return Boolean(this.breach && this.breach.expires > time); }
     isLifted(time = this.sim.now) { return time < this.liftedUntil; }
     isKnockedDown(time = this.sim.now) { return time < this.knockedDownUntil; }
 
@@ -38,7 +39,7 @@
       for (const effect of Object.values(this.effects)) if (effect.expires > time) list.push(...effect.modifiers);
       for (const effect of Object.values(this.dynamicEffects)) if (effect.expires > time) list.push(...effect.compute(time));
       const electrification = this.reaction('Electrification', time);
-      if (electrification) list.push({ stat: 'DamageTaken', value: (0.08 + 0.04 * electrification.level) * electrification.artsIntensityMultiplier * electrification.debuffScale, tags: ['Arts'] });
+      if (electrification) list.push({ stat: 'DamageTaken', value: (0.08 + 0.04 * electrification.level) * electrification.artsIntensityMultiplier * electrification.debuffScale, tags: electrification.allDamageTaken ? [] : ['Arts'] }); // allDamageTaken (forced reactions): the debuff covers every damage type
       if (this.breach && this.breach.expires > time) list.push({ stat: 'DamageTaken', value: this.breach.value, tags: ['Physical'] });
       return list;
     }
@@ -71,9 +72,9 @@
     applyArtsBurst(source, element) {
       this.sim.logInstant('Enemy', element + ' Burst', '', element + '_Burst');
       this.sim.emit('ArtsBurst', { source, element }); // weapon/set triggers apply before the Burst's own damage (measured)
-      source.hit({ element, category: 'Status', subtype: 'ArtsBurst', statusKind: 'ArtsStatus', multiplier: 1.6 });
+      source.hit({ element, category: 'Status', subtype: 'ArtsBurst', statusKind: 'ArtsStatus', label: element + ' Burst', multiplier: 1.6 });
     }
-    // options: { duration, debuffScale (Electrification), shredScale (Corrosion max) }; default from definition.reactionOptions(source, element)
+    // options: { duration, debuffScale (Electrification), allDamageTaken (Electrification: DamageTaken for every damage type, not only Arts), shredScale (Corrosion max) }; default from definition.reactionOptions(source, element)
     applyReaction(source, element, level, options) { // always overwrites, resets everything, redeals the initial hit
       options = { ...((source.operator.definition.reactionOptions && source.operator.definition.reactionOptions(source, element)) || {}), ...(options || {}) }; // options.natural = came from an infliction conversion
       const now = this.sim.now, name = REACTION_OF[element];
@@ -81,14 +82,14 @@
       if (this.reactions[name]) { this.reactions[name].cancelled = true; this.sim.endEffect(this.reactions[name].record); }
       const snapshot = source.snapshotAttacker();
       const duration = options.duration || { Combustion: 10, Electrification: 6 + 6 * level, Solidification: 4.75 + level, Corrosion: 15 }[name];
-      const reaction = { name, element, level, appliedAt: now, expires: now + duration, cancelled: false, debuffScale: options.debuffScale || 1, shredScale: options.shredScale || 1, artsIntensityMultiplier: E.artsIntensityMultiplier(snapshot.artsIntensity) };
+      const reaction = { name, element, level, appliedAt: now, expires: now + duration, cancelled: false, debuffScale: options.debuffScale || 1, allDamageTaken: Boolean(options.allDamageTaken), shredScale: options.shredScale || 1, artsIntensityMultiplier: E.artsIntensityMultiplier(snapshot.artsIntensity) };
       this.reactions[name] = reaction;
       reaction.record = this.sim.logEffect('Enemy', name, { end: now + duration, level, icon: name });
       this.sim.emit('ReactionApplied', { source, name, level }); // triggers resolve before any damage (measured)
-      if (options.natural) source.hit({ element, category: 'Status', subtype: 'ArtsReaction', statusKind: 'ArtsStatus', multiplier: 0.8 + 0.8 * level }); // forced reactions deal no initial hit
+      if (options.natural) source.hit({ element, category: 'Status', subtype: 'ArtsReaction', statusKind: 'ArtsStatus', label: name, multiplier: 0.8 + 0.8 * level }); // forced reactions deal no initial hit
       if (name === 'Combustion') { // hits at t=0 and every second through the duration (11 hits for 10s)
         for (let second = 0; second <= duration; second++) {
-          const tick = () => { if (!reaction.cancelled) this.sim.dealDamage(source.operator, snapshot, { element: 'Heat', category: 'Status', subtype: 'DoT', statusKind: 'ArtsStatus', multiplier: 0.12 + 0.12 * level }, source); };
+          const tick = () => { if (!reaction.cancelled) this.sim.dealDamage(source.operator, snapshot, { element: 'Heat', category: 'Status', subtype: 'DoT', statusKind: 'ArtsStatus', label: name + ' DoT', multiplier: 0.12 + 0.12 * level }, source); };
           if (second === 0) tick(); else this.sim.schedule(now + second, tick);
         }
       }
@@ -100,12 +101,12 @@
       this.sim.emit('ReactionConsumed', { source, name, level: r.level, element: r.element });
       return r.level;
     }
-    consumeInfliction(element, source) { // element optional: any
+    consumeInfliction(element, source, eventName = 'InflictionConsumed') { // element optional: any; absorbInfliction passes 'InflictionAbsorbed'
       const current = this.activeInfliction();
       if (!current || (element && current.element !== element)) return 0;
       for (const record of current.records) this.sim.endEffect(record);
       this.infliction = null;
-      this.sim.emit('InflictionConsumed', { source, element: current.element, stacks: current.stacks });
+      this.sim.emit(eventName, { source, element: current.element, stacks: current.stacks });
       return current.stacks;
     }
 
@@ -171,14 +172,15 @@
       const solidification = this.reaction('Solidification');
       if (!solidification) return;
       solidification.cancelled = true; solidification.expires = -Infinity; this.sim.endEffect(solidification.record); this.sim.logInstant('Enemy', 'Shatter', '', 'Shatter', solidification.level);
-      source.hit({ element: 'Physical', category: 'Status', subtype: 'Shatter', statusKind: 'ArtsStatus', multiplier: 1.2 + 1.2 * solidification.level });
+      source.hit({ element: 'Physical', category: 'Status', subtype: 'Shatter', statusKind: 'ArtsStatus', label: 'Shatter', multiplier: 1.2 + 1.2 * solidification.level });
       this.sim.emit('Shatter', { source, level: solidification.level });
     }
     // kind: 'Lift' | 'KnockDown' | 'Crush' | 'Breach'; options: { forced, liftDuration, crushBonus }
     applyPhysicalStatus(source, kind, { forced = false, liftDuration = 1, crushBonus = 0 } = {}) {
       const now = this.sim.now, stacks = this.vulnerableStacks();
       let effective = false; // did the status do its real effect (not just add Vulnerable)?
-      const physicalHit = (multiplier) => source.hit({ element: 'Physical', category: 'Status', subtype: 'PhysicalStatus', statusKind: 'PhysicalStatus', multiplier });
+      const label = { Lift: 'Lift', KnockDown: 'Knock Down', Crush: 'Crush', Breach: 'Breach' }[kind] || kind;
+      const physicalHit = (multiplier) => source.hit({ element: 'Physical', category: 'Status', subtype: 'PhysicalStatus', statusKind: 'PhysicalStatus', label, multiplier });
       if (kind === 'Lift' || kind === 'KnockDown') {
         if (stacks > 0 || forced) {
           effective = true;

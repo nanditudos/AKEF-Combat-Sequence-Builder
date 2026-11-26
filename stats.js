@@ -25,8 +25,8 @@
   }
 
   class StatSheet {
-    constructor({ baseStats, mainAttribute, secondaryAttribute, weaponAttack = 0, level = 90, derived = {} }) {
-      Object.assign(this, { baseStats, mainAttribute, secondaryAttribute, weaponAttack, level, derived }); // derived: { DEF: (sheet) => extra value from live stats }
+    constructor({ baseStats, mainAttribute, secondaryAttribute, weaponAttack = 0, level = 90, derived = {}, potential = 0 }) {
+      Object.assign(this, { baseStats, mainAttribute, secondaryAttribute, weaponAttack, level, derived, potential }); // derived: { DEF: (sheet) => extra DEF, ATKBonus: (sheet) => extra ATK% (fraction) } from live stats; sheet.potential is available to them
       this.modifiers = [];
       this.currentTime = 0; // modifiers with `expires` <= currentTime are inactive
     }
@@ -51,15 +51,16 @@
       return flat * (1 + bonus);
     }
     // ((operator ATK + weapon ATK) * (1 + sum ATK Bonus) + flat ATK) * (1 + 0.005*Main + 0.002*Secondary)
+    atkBonus() { return this.sum('ATKBonus') + (this.derived.ATKBonus ? this.derived.ATKBonus(this) : 0); } // listed ATK% plus the operator's attribute-based ATK% (derived.ATKBonus)
     attack() {
       const attributeBonus = 1 + 0.005 * this.attribute(this.mainAttribute) + 0.002 * this.attribute(this.secondaryAttribute);
-      return ((this.baseStats.ATK + this.weaponAttack) * (1 + this.sum('ATKBonus')) + this.sum('ATK')) * attributeBonus;
+      return ((this.baseStats.ATK + this.weaponAttack) * (1 + this.atkBonus()) + this.sum('ATK')) * attributeBonus;
     }
     // Every intermediate value of attack(), for comparing with the in-game character screen.
     attackBreakdown() {
       const main = this.attribute(this.mainAttribute), secondary = this.attribute(this.secondaryAttribute);
       const attributeMultiplier = 1 + 0.005 * main + 0.002 * secondary;
-      const atkBonusSum = this.sum('ATKBonus'), flatAtk = this.sum('ATK');
+      const atkBonusSum = this.atkBonus(), flatAtk = this.sum('ATK');
       const baseAttack = this.baseStats.ATK + this.weaponAttack;
       return {
         operatorATK: this.baseStats.ATK, weaponATK: this.weaponAttack, atkBonusSum, flatAtk,
@@ -88,7 +89,7 @@
   function buildStatSheet({ operator, potential = 0, weapon, gearPieces = [], setBonuses = {} }) {
     const sheet = new StatSheet({
       baseStats: operator.baseStats, mainAttribute: operator.mainAttribute,
-      secondaryAttribute: operator.secondaryAttribute, weaponAttack: weapon ? weapon.baseAttack : 0, derived: operator.derived,
+      secondaryAttribute: operator.secondaryAttribute, weaponAttack: weapon ? weapon.baseAttack : 0, derived: operator.derived, potential,
     });
     for (const passive of operator.passives || []) {
       if (passive.condition || (passive.minPotential || 0) > potential) continue;

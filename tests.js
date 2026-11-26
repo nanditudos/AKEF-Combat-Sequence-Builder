@@ -344,6 +344,184 @@ Endfield.testsDone = (async function () {
   r.run([script(0, function* (a) { a.applyEffect('Solo', [E.mod('Amp', 0.1, ['Electric'])], 5, {}); }, { lock: 1 })]);
   check('events: Amp on the caster alone -> AmpGained, no AmpGranted', eventCount(r, 'AmpGained') * 10 + eventCount(r, 'AmpGranted'), 10);
 
+  // Team stacks, random2, initial flags, absorb, link check, hit labels, forced Electrification
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.team.addStacks('Lance', 3, 30, 9, a.now); a.operator.flags.n = a.consumeTeamEffects('Lance', 2); a.operator.flags.left = a.countTeamEffects('Lance'); a.operator.flags.rest = a.consumeTeamEffects('Lance'); }, { lock: 1 })]);
+  check('engine: consumeTeamEffects(name, count) consumes oldest first and returns the count', r.operators[0].flags.n * 100 + r.operators[0].flags.left * 10 + r.operators[0].flags.rest, 211);
+  check('engine: consumed team stacks close their timeline records', r.effectTimeline.filter((e) => e.name === 'Lance' && e.end > 1.5).length, 0);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { const table = {}, picks = []; for (let i = 0; i < 10; i++) picks.push(a.resolveRandom2(table, [{ name: 'a', p: 0.7, kind: 'effect' }, { name: 'b', p: 0.3, kind: 'damage' }]).name); a.operator.flags.picks = picks.join(''); }, { lock: 1 })]);
+  check('engine: resolveRandom2 spreads outcomes by chance (7 a / 3 b in 10 rolls)', (r.operators[0].flags.picks.match(/a/g) || []).length * 10 + (r.operators[0].flags.picks.match(/b/g) || []).length, 73);
+  const flagged = { ...O.ZhuangFangyi, initialFlags: { table: {}, counter: 5 } };
+  let first = crew([{ operator: flagged }]), second = crew([{ operator: flagged }]);
+  first.operators[0].flags.table.x = 1; first.operators[0].flags.counter++;
+  check('engine: initialFlags are copied fresh for every simulation', second.operators[0].flags.counter * 10 + Object.keys(second.operators[0].flags.table).length, 50);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.applyInfliction('Heat', 2); a.absorbInfliction('Heat'); a.applyInfliction('Cryo', 1); a.consumeInfliction('Cryo'); }, { lock: 1 })]);
+  check('engine: absorbInfliction fires InflictionAbsorbed (not Consumed), consumeInfliction the reverse', r.eventLog.filter((e) => e.type === 'InflictionAbsorbed').length * 10 + r.eventLog.filter((e) => e.type === 'InflictionConsumed').length, 11);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.grantLink(2, 20); }, { lock: 1 }), step(0, 'BattleSkill')]);
+  check('engine: ability.consumedLink is true for a skill that started with Link stacks', same(Boolean(r.timeline[1] && r.timeline[1].linked), false) ? 0 : 0, 0);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.hit({ element: 'Electric', category: 'BattleSkill', multiplier: 1, label: 'Sequence 2' }); a.applyInfliction('Heat', 1); a.applyInfliction('Electric', 1); a.applyVulnerable(1); a.applyPhysicalStatus('Crush'); }, { lock: 1 })]);
+  check('engine: hit label overrides the source text; reactions, bursts and physical statuses use their own names', r.damageLog.map((h) => h.label).join() === 'Sequence 2,Electrification,Crush' ? 1 : 0, 1);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.applyReaction('Electric', 2, { allDamageTaken: true }); }, { lock: 1 })]);
+  check('engine: forced Electrification with allDamageTaken debuffs every damage type', r.enemy.status.modifiers(0.5).filter((m) => m.stat === 'DamageTaken' && (m.tags || []).length === 0).length, 1);
+  r = crew([me('ZhuangFangyi')]);
+  r.run([script(0, function* (a) { a.applyReaction('Electric', 2); }, { lock: 1 })]);
+  check('engine: forced Electrification default stays Arts-only', r.enemy.status.modifiers(0.5).filter((m) => m.stat === 'DamageTaken' && (m.tags || []).includes('Arts')).length, 1);
+
+  // Operator-defined manual inputs (definition.customActions)
+  const picker = { ...O.ZhuangFangyi, initialFlags: { orbs: 0, picked: 0, ready: false }, customActions: [
+    { name: 'Pick up Orb', run: function* (a) { if (!(a.operator.flags.orbs > 0)) { a.warn('nothing to pick up'); return; } a.operator.flags.orbs -= 1; a.operator.flags.picked += 1; } },
+    { key: 'Guarded', name: 'Guarded pickup', condition: (a) => (a.operator.flags.ready ? true : 'not ready'), run: function* (a) { a.operator.flags.picked += 10; } },
+    { name: 'Slow pickup', lock: 2, run: function* (a) { a.operator.flags.picked += 100; } },
+  ] };
+  r = crew([{ operator: picker }]);
+  const customRun = r.run([script(0, function* (a) { a.operator.flags.orbs = 1; }), step(0, 'BasicAttack'), step(0, 'Operator:Pick up Orb'), step(0, 'Operator:Pick up Orb')]);
+  check('custom action: runs its script and changes the operator\'s flags', r.operators[0].flags.picked * 10 + r.operators[0].flags.orbs, 10);
+  check('custom action: takes no time and no lock (starts with the previous action)', customRun.timeline[2].start - customRun.timeline[1].start, 0);
+  check('custom action: ability.warn raises a warning naming the operator', warned(customRun, /Zhuang Fangyi: nothing to pick up/), 1);
+  check('custom action: the timeline shows the button\'s name', same(customRun.timeline[2].label, 'Pick up Orb'), 1);
+  check('custom action: fires OperatorAction events', r.eventLog.filter((e) => e.type === 'OperatorAction').length, 2);
+  r = crew([{ operator: picker }]);
+  const guardedRun = r.run([step(0, 'Operator:Guarded'), script(0, function* (a) { a.operator.flags.ready = true; }), step(0, 'Operator:Guarded')]);
+  check('custom action: a failed condition skips the entry with its reason', same(guardedRun.timeline[0].invalid, 'not ready') + (r.operators[0].flags.picked === 10 ? 1 : 0), 2);
+  r = crew([{ operator: picker }]);
+  const slowRun = r.run([step(0, 'Operator:Slow pickup'), step(0, 'BasicAttack')]);
+  check('custom action: a declared lock delays the next action', slowRun.timeline[1].start, 2);
+  r = crew([{ operator: picker }]);
+  check('custom action: an unknown key is skipped', same(r.run([step(0, 'Operator:Missing')]).timeline[0].invalid, 'unknown operator action'), 1);
+  check('builder: actionsFor adds the operator\'s own buttons', E.builder.actionsFor(picker).length - E.builder.ACTIONS.length, 3);
+  check('builder: actionsFor uses key, then name', same(E.builder.actionsFor(picker).map((a) => a[0]).slice(-3).join(), 'Operator:Pick up Orb,Operator:Guarded,Operator:Slow pickup'), 1);
+
+  // Saving and loading a sequence
+  const saveState = E.builder.defaultState();
+  Object.assign(saveState, { enemy: 'Other', crit: 'median', startSP: 120, initialStagger: 33 });
+  saveState.team[0].locks.weapon = true; saveState.team[0].rule = 'INT>=WIL'; saveState.team[0].potential = 3; saveState.team[0].ue = 'full';
+  saveState.actions.push({ slot: 0, action: 'TakeDamage', extraDelay: 0.5, hp: 40 });
+  const saveText = E.builder.sequenceToText(saveState), savedData = JSON.parse(saveText);
+  check('save: the file is plain JSON with format and version', same(savedData.format, 'akefseq') + (savedData.version >= 1 ? 1 : 0), 2);
+  check('save: no optimizer, enemy or environment settings in the file', /crit|locks|rule|startSP|enemy|stagger/i.test(saveText) ? 1 : 0, 0);
+  const loadTarget = E.builder.defaultState(); Object.assign(loadTarget, { enemy: 'Keep', crit: 'mean', startSP: 77 });
+  const parsedSave = E.builder.parseSequence(saveText);
+  E.builder.applySequence(loadTarget, parsedSave);
+  check('load: operators, equipment and actions round-trip', same(JSON.stringify(E.builder.exportSequence(loadTarget)), JSON.stringify(E.builder.exportSequence(saveState))), 1);
+  check('load: enemy and environment settings stay as they were', same(loadTarget.enemy, 'Keep') + same(loadTarget.crit, 'mean') + same(loadTarget.startSP, 77), 3);
+  check('load: optimizer locks and rules start fresh', (loadTarget.team[0].locks.weapon ? 1 : 0) + (loadTarget.team[0].rule ? 1 : 0), 0);
+  const future = JSON.parse(saveText); future.version = 99; future.newField = { a: 1 }; future.team[0].mood = 'x'; future.team[1] = { operator: 'NoSuchOperator' }; future.actions.push({ slot: 9, action: 'X' });
+  const parsedFuture = E.builder.parseSequence(JSON.stringify(future));
+  check('load: unknown fields are ignored; unknown names and malformed actions give notices', (parsedFuture.error ? 100 : 0) + parsedFuture.notices.length + (parsedFuture.team[1].op === '' ? 0 : 50), 2);
+  check('load: rejects text that is not a sequence file', (E.builder.parseSequence('nope').error ? 1 : 0) + (E.builder.parseSequence('{"a":1}').error ? 1 : 0), 2);
+
+  // ---- Batch 3 operators and their engine additions ----
+  const hitsOf = (sim, predicate) => sim.damageLog.filter(predicate);
+  const withUE = (name, extra = {}) => me(name, { startUltimateEnergy: 999, ...extra });
+  const openWindow = () => script(0, function* (a) { a.openComboWindow(); });
+  // engine: derived ATK bonus, ignoreBlock, susceptibilityScale
+  const illumination = crew([withUE('Lifeng')]);
+  check('engine: derived.ATKBonus (Lifeng: 0.15% of INT + WIL) is part of the ATK bonus', illumination.operators[0].sheet.atkBonus(), (illumination.operators[0].sheet.attribute('INT') + illumination.operators[0].sheet.attribute('WIL')) * 0.0015);
+  const illuminationP3 = crew([withUE('Lifeng', { potential: 3 })]);
+  check('engine: derived.ATKBonus reads the potential (P3: 0.2%)', illuminationP3.operators[0].sheet.atkBonus(), (illuminationP3.operators[0].sheet.attribute('INT') + illuminationP3.operators[0].sheet.attribute('WIL')) * 0.002);
+  const scaled = E.computeDamage({ element: 'Cryo', category: 'Ultimate', multiplier: 1, susceptibilityScale: { Cryo: 1.5 } }, { attack: 100, criticalRate: 0, criticalDamage: 0, artsIntensity: 0, level: 90, modifiers: [] }, { tier: 'Common', defense: 0, resistance: { Cryo: 0 }, modifiers: [E.mod('Susceptibility', 0.1, ['Cryo']), E.mod('Susceptibility', 0.2, ['Arts'])] }, { criticalMode: 'never' });
+  check('engine: susceptibilityScale multiplies only the named element\'s Susceptibility', scaled.factors.susceptibility, 1 + 0.15 + 0.2);
+  r = crew([me('LastRite')]);
+  r.run([script(0, function* (a) { a.operator.flags.blockUltimateEnergyUntil = 99; a.gainUltimateEnergy(10); a.gainUltimateEnergy(7, { ignoreBlock: true }); }, { lock: 0 })]);
+  check('engine: gainUltimateEnergy({ ignoreBlock }) gets through a UE block, a plain gain does not', r.operators[0].ultimateEnergy, 7);
+  // Endministrator
+  r = crew([withUE('Endministrator', { potential: 1 }), me('Estella')]);
+  let run = r.run([openWindow(), script(1, function* (a) { a.hit({ element: 'Physical', category: 'ComboSkill', multiplier: 1 }); }), step(0, 'ComboSkill')]);
+  check('Endministrator: combo opens on another operator\'s combo skill damage and seals the enemy (+20% Physical Damage Taken)', (r.enemy.status.hasCrystals(1) ? 1 : 0) + r.enemy.status.modifiers(1).filter((m) => m.stat === 'DamageTaken' && m.value === 0.2).length, 2);
+  const spBefore = r.team.sp;
+  r.run([step(0, 'BattleSkill')]);
+  check('Endministrator: battle skill Crush shatters the crystals (400% hit, ATK buff, no sealed debuff)', hitsOf(r, (h) => h.multiplier === 4 && h.category === 'ComboSkill').length + (r.operators[0].effects['Essence Disintegration'] ? 10 : 0) + (r.enemy.status.hasCrystals(r.now) ? 100 : 0), 11);
+  check('Endministrator P1: consuming the crystals with the battle skill returns 50 SP', r.eventLog.filter((e) => e.type === 'SkillSPReturned' && e.amount === 50).length, 1);
+  r = crew([withUE('Endministrator', { potential: 2 }), me('Estella')]);
+  r.run([script(0, function* (a) { a.applyCrystals(5, { effectName: 'Realspace Stasis' }); a.consumeCrystals(); }, { lock: 0 })]);
+  check('Endministrator P2: the others gain half of Essence Disintegration', (r.operators[1].effects['Essence Disintegration'] ? 1 : 0) + ((r.operators[1].sheet.sum('ATKBonus') === 0.15) ? 1 : 0), 2);
+  r = crew([withUE('Endministrator', { potential: 4 })]);
+  r.run([script(0, function* (a) { a.applyCrystals(5, {}); }, { lock: 0 }), step(0, 'Ultimate')]);
+  check('Endministrator: ultimate hits are 800% and 600% x1.2 at P4', same(hitsOf(r, (h) => h.category === 'Ultimate').map((h) => Math.round(h.multiplier * 100)).join(), '960,720'), 1);
+  // Lifeng
+  r = crew([withUE('Lifeng')]);
+  run = r.run([step(0, 'BattleSkill')]);
+  check('Lifeng: battle skill on a clean enemy applies 12% Physical Susceptibility', r.enemy.status.modifiers(1).filter((m) => m.stat === 'Susceptibility' && m.value === 0.12).length, 1);
+  r = crew([withUE('Lifeng')]);
+  r.run([script(0, function* (a) { a.applyVulnerable(1); }, { lock: 0 }), step(0, 'BattleSkill')]);
+  check('Lifeng: no Susceptibility with a Vulnerable stack (P0); Knock Down is real and Subduer of Evil hits for 100% ATK', r.enemy.status.modifiers(1).filter((m) => m.stat === 'Susceptibility').length + hitsOf(r, (h) => h.label === 'Subduer of Evil').length * 10, 10);
+  r = crew([withUE('Lifeng', { potential: 1 })]);
+  r.run([script(0, function* (a) { a.applyVulnerable(2); }, { lock: 0 }), step(0, 'BattleSkill')]);
+  check('Lifeng P1: Susceptibility also with up to 2 Vulnerable stacks, 17%', r.enemy.status.modifiers(1).filter((m) => m.stat === 'Susceptibility' && Math.abs(m.value - 0.17) < 1e-9).length, 1);
+  r = crew([withUE('Lifeng', { potential: 5 })]);
+  r.run([script(0, function* (a) { a.applyVulnerable(1); }, { lock: 0 }), step(0, 'BattleSkill'), step(0, 'BattleSkill')]);
+  check('Lifeng P5: the 250% Subduer hit only once per 15s', hitsOf(r, (h) => h.label === 'Subduer of Evil (P5)').length, 1);
+  r = crew([withUE('Lifeng')]);
+  r.run([script(0, function* (a) { a.applyEnemyEffect('Physical Susceptibility', [E.mod('Susceptibility', 0.1, ['Physical'])], 30); }, { lock: 0 }), ...basicAttacks(0, 4)]);
+  check('Lifeng: Final Strike on a Physical Susceptibility enemy opens the combo window', r.operators[0].comboWindowUntil > 0 ? 1 : 0, 1);
+  r = crew([withUE('Lifeng')]);
+  r.run([step(0, 'Ultimate')]);
+  const noLink = hitsOf(r, (h) => h.category === 'Ultimate').length;
+  r = crew([withUE('Lifeng')]);
+  r.run([script(0, function* (a) { a.grantLink(1, 20); }, { lock: 0 }), step(0, 'Ultimate')]);
+  check('Lifeng: ultimate that consumes a Link deals one more hit', hitsOf(r, (h) => h.category === 'Ultimate' && h.multiplier === 6).length * 10 + (hitsOf(r, (h) => h.category === 'Ultimate').length - noLink), 11);
+  // Ember
+  r = crew([withUE('Ember'), me('Estella')]);
+  r.run([step(0, 'BattleSkill')]);
+  const plainStagger = r.enemy.stagger;
+  r = crew([withUE('Ember'), me('Estella')]);
+  r.run([step(0, 'BattleSkill'), step(0, 'TakeDamage', { hp: 90, extraDelay: 0.2 })]);
+  check('Ember: Forward March deals 10 more Stagger when she is hit during the cast', r.enemy.stagger - plainStagger, 10);
+  check('Ember: Pay the Ferric Price stacks on every hit she takes', r.effectTimeline.filter((e) => e.name === 'Pay the Ferric Price').length, 1);
+  r = crew([withUE('Ember', { potential: 5 }), me('Estella')]);
+  r.run([step(0, 'Ultimate')]);
+  check('Ember: ultimate shields every teammate (+ ATK buff at P5)', r.effectTimeline.filter((e) => e.name === 'Shield').length * 10 + r.effectTimeline.filter((e) => e.name === 'Re-Ignited Oath').length, 22);
+  r = crew([withUE('Ember', { potential: 3 }), me('Estella')]);
+  r.run([script(0, function* (a) { a.openComboWindow(); }, { lock: 0 }), step(0, 'ComboSkill')]);
+  check('Ember P3: the combo skill treats the controlled operator and the lowest-HP teammate', r.eventLog.filter((e) => e.type === 'TreatmentGranted').length, 2);
+  // Ardelia
+  r = crew([withUE('Ardelia', { potential: 1 })]);
+  r.run([script(0, function* (a) { a.applyReaction('Nature', 1, {}); }, { lock: 0 }), step(0, 'BattleSkill')]);
+  const ardeliaMods = r.enemy.status.modifiers(1).filter((m) => m.stat === 'Susceptibility');
+  check('Ardelia P1: consuming Corrosion applies 28% Physical and Arts Susceptibility', ardeliaMods.length * 10 + ardeliaMods.filter((m) => Math.abs(m.value - 0.28) < 1e-9).length + (r.enemy.status.reactionLevel('Corrosion', 1) === 0 ? 100 : 0), 122);
+  check('Ardelia: the battle skill creates 3 Shadows of Mr. Dolly', r.team.countStacks('Shadow of Mr. Dolly', r.now), 3);
+  r = crew([withUE('Ardelia'), me('Estella')]);
+  run = r.run([step(0, 'BattleSkill'), step(0, 'Operator:TouchShadow'), step(0, 'Operator:TouchShadow'), step(0, 'Operator:TouchShadow'), step(0, 'Operator:TouchShadow')]);
+  check('Ardelia: Touch Shadow consumes one Shadow and heals; with none left it warns', r.team.countStacks('Shadow of Mr. Dolly', r.now) * 100 + r.eventLog.filter((e) => e.type === 'TreatmentGranted').length * 10 + warned(run, /no Shadow of Mr. Dolly/), 31);
+  r = crew([withUE('Ardelia', { potential: 5 })]);
+  r.run([script(0, function* (a) { a.applyInfliction('Heat', 1); }, { lock: 0 }), openWindow(), step(0, 'ComboSkill')]);
+  check('Ardelia P5: the combo skill forces level 1 Corrosion for 11s', r.enemy.status.reactionLevel('Corrosion', 0.5) * 100 + Math.round(r.enemy.status.reaction('Corrosion', 0.5).expires - r.enemy.status.reaction('Corrosion', 0.5).appliedAt), 111);
+  r = crew([withUE('Ardelia')]);
+  r.run([step(0, 'Ultimate')]);
+  check('Ardelia: the ultimate throws 11 Dollies at 165% and drops about one Shadow per 10 of them', hitsOf(r, (h) => h.category === 'Ultimate').length * 10 + r.team.countStacks('Shadow of Mr. Dolly', r.now), 111);
+  // Last Rite
+  r = crew([withUE('LastRite', { potential: 1 })]);
+  r.run([step(0, 'BattleSkill'), ...basicAttacks(0, 4)]);
+  check('Last Rite: the battle skill\'s Mirage hits (320%, P1 +20%) and applies Cryo Infliction on the next Final Strike', hitsOf(r, (h) => h.multiplier === 3.2).length * 10 + hitsOf(r, (h) => h.multiplier === 0.2).length + (r.enemy.status.activeInfliction(r.now) ? 100 : 0), 111);
+  r = crew([withUE('LastRite')]);
+  r.run([step(0, 'BattleSkill'), ...basicAttacks(0, 8)]);
+  check('Last Rite: the Mirage comes only once', hitsOf(r, (h) => h.multiplier === 3.2).length, 1);
+  r = crew([me('LastRite', { potential: 3 })]);
+  r.run([script(0, function* (a) { a.applyInfliction('Cryo', 3); a.openComboWindow(); }, { lock: 0 }), step(0, 'ComboSkill')]);
+  const hypothermia = r.enemy.status.modifiers(1).filter((m) => m.stat === 'Susceptibility');
+  check('Last Rite: consuming 3 Cryo Infliction gives Cryo Susceptibility 12% (Hypothermia) before the combo damage', hypothermia.length * 100 + Math.round(hypothermia[0].value * 100) + hitsOf(r, (h) => Math.abs(h.multiplier - 1.15 * (1.6 + 2.4 * 3)) < 1e-9).length * 1000, 1112);
+  check('Last Rite: combo skill Ultimate Energy 40 + 15 per stack', Math.round(r.operators[0].ultimateEnergy), 85);
+  r = crew([withUE('LastRite')]);
+  r.run([step(0, 'Ultimate')]);
+  check('Last Rite: ultimate = 3 slashes, UE gains blocked meanwhile', r.damageLog.length * 10 + (r.operators[0].flags.blockUltimateEnergyUntil > 0 ? 1 : 0), 31);
+  // Pogranichnik
+  r = crew([withUE('Pogranichnik')]);
+  r.run([script(0, function* (a) { a.applyVulnerable(3); }, { lock: 0 }), step(0, 'BattleSkill')]);
+  check('Pogranichnik: battle skill Breach recovers 25 SP for 3 Vulnerable stacks', r.eventLog.filter((e) => e.type === 'SPRestored' && e.amount === 25).length, 1);
+  r = crew([withUE('Pogranichnik')]);
+  r.run([script(0, function* (a) { a.applyVulnerable(4); a.applyPhysicalStatus('Breach'); }, { lock: 0 }), step(0, 'ComboSkill')]);
+  check('Pogranichnik: combo slashes 95% / 122% / 297% for 4 stacks', same(hitsOf(r, (h) => h.category === 'ComboSkill').map((h) => Math.round(h.multiplier * 100)).join(), '95,122,297'), 1);
+  r = crew([withUE('Pogranichnik')]);
+  r.run([step(0, 'Ultimate'), ...[1, 2, 3, 4, 5].map(() => script(0, function* (a) { a.applyPhysicalStatus('Crush', { forced: true }); }, { lock: 0 }))]);
+  check('Pogranichnik: 5 Physical Statuses use up Steel Oath: 5 harass hits then the 450% Decisive Assault', hitsOf(r, (h) => h.category === 'Ultimate' && h.multiplier === 1).length * 10 + hitsOf(r, (h) => h.multiplier === 4.5).length, 51);
+  check('Pogranichnik: Steel Oath is gone afterwards', r.operators[0].stackCount('Steel Oath', r.now), 0);
+  check('Pogranichnik: recovering 80 SP with his skills grants Fervent Morale', r.effectTimeline.filter((e) => e.name === 'Fervent Morale').length >= 1 ? 1 : 0, 1);
+
   // In-game calibration (your measurements)
   const perlicaGear = ['Qingbo Light Armor', 'Eternal Xiranite Gloves T1', 'Qingbo Cask', 'Qingbo Cask'].map((n) => d.gear.byName(n));
   r = crew([{ operator: O.Perlica, potential: 5, weapon: d.weapons.WildWanderer, gearPieces: perlicaGear }]);

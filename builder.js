@@ -115,5 +115,65 @@
     return view;
   }
 
-  E.builder = { SLOT_KEYS, ACTIONS, ENEMY_ACTIONS, COLUMNS, newSlot, defaultState, slotStats, prepare, quickRun, simulate };
+  // Buttons of one operator column: the standard inputs plus the operator's own (definition.customActions).
+  const OPERATOR_ACTION_PREFIX = 'Operator:';
+  const actionsFor = (operator) => [...ACTIONS, ...((operator && operator.customActions) || []).map((spec) => [OPERATOR_ACTION_PREFIX + (spec.key || spec.name), spec.name, spec])];
+  const actionLabel = (operator, action) => (actionsFor(operator).find(([key]) => key === action) || [])[1] || null;
+
+  // ---------- saving and loading a sequence (.akefseq: plain JSON) ----------
+  // Saved: operators with their settings and equipment, and the action list. Not saved: optimizer settings (locks, rules), enemy, start SP and
+  // other environment settings. Forward compatible: unknown fields are ignored, missing ones default; unknown names are dropped with a notice.
+  const SEQUENCE_FORMAT = 'akefseq', SEQUENCE_VERSION = 1, SEQUENCE_FILE_NAME = 'sequence.akefseq';
+  function exportSequence(state) {
+    return {
+      format: SEQUENCE_FORMAT, version: SEQUENCE_VERSION,
+      team: state.team.map((slot) => ({ operator: slot.op || '', potential: slot.potential || 0, weapon: slot.weapon || '', gear: { ...slot.gear }, consumable: slot.consumable || '', tactical: slot.tactical || '', startUltimate: slot.ue === 'full' ? 'full' : 'empty' })),
+      actions: state.actions.map((entry) => { const item = { slot: entry.slot, action: entry.action }; if (entry.extraDelay) item.extraDelay = entry.extraDelay; if (entry.hp !== undefined && entry.hp !== null) item.hp = entry.hp; return item; }),
+    };
+  }
+  // Human readable: one slot / one action per line.
+  function sequenceToText(state) {
+    const data = exportSequence(state), line = (value) => JSON.stringify(value);
+    return `{\n  "format": ${line(data.format)},\n  "version": ${data.version},\n  "team": [\n${data.team.map((slot) => '    ' + line(slot)).join(',\n')}\n  ],\n  "actions": [\n${data.actions.map((entry) => '    ' + line(entry)).join(',\n')}\n  ]\n}\n`;
+  }
+  // Returns { team: [4 slots], actions, notices } or { error }. Does not touch any state.
+  function parseSequence(text) {
+    let data;
+    try { data = JSON.parse(text); } catch (error) { return { error: 'The file is not valid JSON.' }; }
+    if (!data || data.format !== SEQUENCE_FORMAT) return { error: 'This is not an Endfield sequence file.' };
+    if (!Array.isArray(data.team) || !Array.isArray(data.actions)) return { error: 'The file has no team or actions.' };
+    const notices = [], known = (map, key) => Boolean(key) && Object.prototype.hasOwnProperty.call(map || {}, key);
+    const team = [0, 1, 2, 3].map((index) => {
+      const saved = data.team[index] || {}, slot = newSlot();
+      if (saved.operator) {
+        if (known(D.operators, saved.operator)) slot.op = saved.operator; else notices.push(`Slot ${index + 1}: unknown operator "${saved.operator}" (left empty).`);
+      }
+      if (!slot.op) return slot;
+      slot.potential = Math.max(0, Math.min(5, Math.round(Number(saved.potential) || 0)));
+      if (saved.weapon) { if (known(D.weapons, saved.weapon) && D.weapons[saved.weapon].type === D.operators[slot.op].weaponType) slot.weapon = saved.weapon; else notices.push(`Slot ${index + 1}: weapon "${saved.weapon}" not available (left empty).`); }
+      for (const key of SLOT_KEYS) {
+        const name = saved.gear && saved.gear[key];
+        if (name) { if (D.gear.byName(name)) slot.gear[key] = name; else notices.push(`Slot ${index + 1}: unknown ${key} "${name}" (left empty).`); }
+      }
+      if (saved.consumable) { if (known(D.consumables, saved.consumable)) slot.consumable = saved.consumable; else notices.push(`Slot ${index + 1}: unknown consumable "${saved.consumable}".`); }
+      if (saved.tactical) { if (known(D.tacticals, saved.tactical)) slot.tactical = saved.tactical; else notices.push(`Slot ${index + 1}: unknown tactical "${saved.tactical}".`); }
+      slot.ue = saved.startUltimate === 'full' ? 'full' : 'empty';
+      return slot;
+    });
+    const seen = new Set();
+    for (const slot of team) if (slot.op) { if (seen.has(slot.op)) { notices.push(`${slot.op} appears twice; the second copy was removed.`); Object.assign(slot, newSlot()); } seen.add(slot.op); }
+    const actions = [];
+    data.actions.forEach((saved, index) => {
+      const slot = Number(saved && saved.slot);
+      if (!saved || typeof saved.action !== 'string' || !(slot === 5 || (Number.isInteger(slot) && slot >= 0 && slot < 4))) { notices.push(`Action ${index + 1} is malformed and was skipped.`); return; }
+      const entry = { slot, action: saved.action, extraDelay: Math.max(0, Number(saved.extraDelay) || 0) };
+      if (saved.hp !== undefined && saved.hp !== null && Number.isFinite(Number(saved.hp))) entry.hp = Math.max(0, Math.min(100, Number(saved.hp)));
+      actions.push(entry);
+    });
+    return { team, actions, notices };
+  }
+  // Replaces operators, equipment and actions; enemy, crit mode, start SP and the like stay as they are.
+  function applySequence(state, parsed) { state.team = parsed.team; state.actions = parsed.actions; return state; }
+
+  E.builder = { SLOT_KEYS, ACTIONS, ENEMY_ACTIONS, COLUMNS, OPERATOR_ACTION_PREFIX, SEQUENCE_FILE_NAME, newSlot, defaultState, slotStats, prepare, quickRun, simulate, actionsFor, actionLabel, exportSequence, sequenceToText, parseSequence, applySequence };
 })();

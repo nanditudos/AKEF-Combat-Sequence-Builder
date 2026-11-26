@@ -4,6 +4,7 @@
   const E = globalThis.Endfield;
   const MAX_SP = 300, SP_REGEN_PER_SECOND = 8, SWITCH_BACK_LOCK = 1, BASIC_ATTACK_RESET_GAP = 1, UE_PER_100_SP = 6.5, COMBO_WINDOW = 10, DEFAULT_ACTION_DURATION = 1, DEFAULT_DODGE_DURATION = 0.5, ENEMY_CHARGE_TIME = 1, CHARGE_INTERRUPT_STAGGER = 20; // charge time and interrupt stagger are placeholders (not in the game data)
   const INSTANT_ACTIONS = ['Tactical', 'TakeDamage', 'EnemyCharge']; // no time, no lock
+  const OPERATOR_ACTION_PREFIX = 'Operator:'; // entry.action of an operator's own manual input (definition.customActions)
 
   class Team {
     constructor(startingSP) { this.sp = startingSP; this.spSyncedAt = 0; this.spRegenPausedUntil = 0; this.stacks = {}; }
@@ -22,6 +23,12 @@
       }
     }
     countStacks(name, now) { return (this.stacks[name] || []).filter((stack) => stack.expires > now).length; }
+    consumeStacks(name, count = Infinity, now) { // oldest first; closes the timeline records; returns how many were consumed
+      const list = (this.stacks[name] || []).filter((stack) => stack.expires > now), taken = list.splice(0, Math.min(count, list.length));
+      for (const stack of taken) if (this.simulation) this.simulation.endEffect(stack.record);
+      this.stacks[name] = list;
+      return taken.length;
+    }
     // Link: team stacks (max 4) with their own timers. A Battle Skill / Ultimate sees the stacks present when it starts and consumes exactly those when it ends.
     addLink(count, duration, now) {
       const list = (this.links = (this.links || []).filter((link) => link.expires > now));
@@ -51,13 +58,15 @@
     }
   }
 
+  const cloneData = (value) => (Array.isArray(value) ? value.map(cloneData) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneData(item)])) : value);
+
   class OperatorState {
     constructor(member, setBonuses) {
       this.definition = member.operator; this.name = member.operator.name; this.potential = member.potential || 0;
       this.sheet = E.buildStatSheet({ ...member, setBonuses });
       this.ultimateEnergy = member.startUltimateEnergy || 0;
       this.lockEnd = 0; this.basicAttackIndex = 0; this.lastAttackEnd = -Infinity; this.switchedAwayAt = -Infinity;
-      this.effects = {}; this.flags = {};
+      this.effects = {}; this.flags = cloneData(member.operator.initialFlags || {}); // initialFlags: { name: value } on the operator definition, copied fresh for every simulation
       this.stacks = {}; this.stackCounter = 0; this.critCounters = { overall: 0, skill: 0 };
       const piecesPerSet = {};
       for (const piece of member.gearPieces || []) if (piece.set) piecesPerSet[piece.set] = (piecesPerSet[piece.set] || 0) + 1;
@@ -79,9 +88,9 @@
       const max = this.ultimateEnergyMax(now);
       this.ultimateEnergy = max > 0 && amount > 0 ? Math.max(this.ultimateEnergy, Math.min(max, this.ultimateEnergy + amount)) : this.ultimateEnergy + amount;
     }
-    receiveUltimateEnergy(amount, now) { // blocked while e.g. a form forbids gaining UE; efficiency scales gains
+    receiveUltimateEnergy(amount, now, ignoreBlock = false) { // blocked while e.g. a form forbids gaining UE (unless ignoreBlock); efficiency scales gains
       this.sheet.currentTime = now;
-      this.addUltimateEnergyDirect(amount * (1 + this.sheet.sum('UltimateEfficiency')), now);
+      this.addUltimateEnergyDirect(amount * (1 + this.sheet.sum('UltimateEfficiency')), now, ignoreBlock);
       if (this.simulation) this.simulation.checkTacticals();
     }
     // Stackable effect: every stack has its own timer; at the cap the oldest stack is replaced.
@@ -112,6 +121,7 @@
     constructor(simulation, operator) { Object.assign(this, { simulation, operator, team: simulation.team, enemy: simulation.enemy, potential: operator.potential }); }
     get now() { return this.simulation.now; }
     wait(seconds) { return { seconds }; }
+    warn(text) { this.simulation.warn(`${this.operator.name}: ${text}`); } // shows in the warning list (and counts for the optimizer)
     lockFor(seconds) { this.operator.lockEnd = this.now + seconds; }
     spendSkillPoints(cost) {
       this.team.addSP(-cost, this.now);
@@ -132,8 +142,9 @@
     applyVulnerable(stacks = 1) { this.enemy.status.applyVulnerable(this, stacks); }
     applyPhysicalStatus(kind, options) { return this.enemy.status.applyPhysicalStatus(this, kind, options); } // -> { effective, stacksConsumed }
     consumeReaction(name) { return this.enemy.status.consumeReaction(name, this); }
-    consumeInfliction(element) { return this.enemy.status.consumeInfliction(element, this); }
-    gainUltimateEnergy(amount) { this.operator.receiveUltimateEnergy(amount, this.now); }
+    consumeInfliction(element) { return this.enemy.status.consumeInfliction(element, this); } // fires InflictionConsumed
+    absorbInfliction(element) { return this.enemy.status.consumeInfliction(element, this, 'InflictionAbsorbed'); } // same, but fires InflictionAbsorbed instead of InflictionConsumed
+    gainUltimateEnergy(amount, { ignoreBlock = false } = {}) { this.operator.receiveUltimateEnergy(amount, this.now, ignoreBlock); } // ignoreBlock: gain even while blockUltimateEnergyUntil is active (an operator's own skills during her ultimate)
     dealStagger(amount) { this.enemy.addStagger(amount * (1 + this.operator.sheet.sum('StaggerEfficiency')), this.now); }
     // ---- Susceptibility / Amp announcements: every call below that applies such a modifier fires the matching events by itself ----
     // AmpGained { source, operator, element } once per recipient and Amp element; AmpGranted { source } once when somebody OTHER than the caster receives it; SusceptibilityApplied { source, element } per element.
@@ -201,9 +212,21 @@
       const order = { effect: 0, damage: 1, heal: 2 }, priority = (o) => (o.priority === undefined ? -Infinity : o.priority);
       return [{ outcome: [...top].sort((x, y) => priority(y) - priority(x) || (order[x.kind] ?? 3) - (order[y.kind] ?? 3))[0], weight: 1 }];
     }
+    // Same as resolveRandom, for expected-value style randomness: counterTable (usually an object in operator.flags) accumulates every outcome's chance per name and a pick costs 1,
+    // so over many rolls each outcome happens about as often as its chance says. Always returns ONE outcome (the highest accumulated chance; ties go to priority, then Effect > Damage > Heal).
+    resolveRandom2(counterTable, outcomes) {
+      for (const outcome of outcomes) outcome.p = counterTable[outcome.name] = outcome.p + (counterTable[outcome.name] ?? 0);
+      const result = this.resolveRandom(outcomes, false)[0].outcome;
+      counterTable[result.name] -= 1;
+      return result;
+    }
     // Effects on any operator (target = an operator object: ability.operator, ability.controlledOperator(), simulation.operators[i] ...)
     addStacks(target, name, count, spec) { target.addStacks(name, count, spec, this.now); this.announceAmp([target], spec.modifiers || []); } // spec: { modifiers, duration, maxStacks }
     stackCount(target, name) { return target.stackCount(name, this.now); }
+    // Team stacks (ability.team.addStacks(...)): consume them (oldest first, count optional = all) and read them
+    consumeTeamEffects(name, count = Infinity) { return this.team.consumeStacks(name, count, this.now); } // returns how many were consumed
+    countTeamEffects(name) { return this.team.countStacks(name, this.now); }
+    get consumedLink() { return Boolean(this.linkStacks); } // true for a Battle Skill / Ultimate that started with Link stacks (they are consumed when it ends)
     consumeStacks(target, name, count = Infinity) { return target.consumeStacks(name, count, this.now); } // returns how many were consumed
     hasEffect(target, name) { return target.hasEffect(name, this.now); }
     effectState(target, name) { return target.hasEffect(name, this.now) ? target.effects[name].state : null; }
@@ -262,7 +285,7 @@
     applyToTeam(name, modifiers, duration) { this.giveEffect({ to: 'team', name, mods: modifiers, duration }, { owner: this.operators[0], now: this.now, event: {} }); }
     dealDamage(operator, snapshot, instance, source = { operator }) {
       const result = E.computeDamage(instance, snapshot, this.enemy.forDamage(this.now), { criticalMode: this.criticalMode });
-      this.damageLog.push({ time: this.now + this.virtualOffset, entry: this.currentEntryIndex !== undefined ? this.currentEntryIndex : source.entryIndex, operator: operator.name, element: instance.element, category: instance.category, subtype: instance.subtype, multiplier: instance.multiplier, damage: result.damage, factors: result.factors });
+      this.damageLog.push({ time: this.now + this.virtualOffset, entry: this.currentEntryIndex !== undefined ? this.currentEntryIndex : source.entryIndex, operator: operator.name, element: instance.element, category: instance.category, subtype: instance.subtype, label: instance.label, multiplier: instance.multiplier, damage: result.damage, factors: result.factors });
       if (instance.subtype !== 'DoT') { // expected-value crit counters: +crit rate per hit, event at 1
         const counters = operator.critCounters, rate = Math.min(1, snapshot.criticalRate + (instance.extraCriticalRate || 0));
         const advance = (key, scope) => { counters[key] += rate; if (counters[key] >= 1 - 1e-9) { counters[key] -= 1; this.emit('CriticalHit', { source, scope }); } };
@@ -327,6 +350,17 @@
     }
     contextFor(operator, category) { const ability = new AbilityContext(this, operator); ability.category = category; return ability; }
     warn(text) { this.warnings.push({ time: this.now, text }); }
+    // Operator-defined manual inputs: definition.customActions = [{ key?, name, run: function* (ability) {}, condition?(ability), lock?, category? }]
+    customAction(operator, entry) {
+      if (!entry.action.startsWith(OPERATOR_ACTION_PREFIX)) return null;
+      const key = entry.action.slice(OPERATOR_ACTION_PREFIX.length);
+      return (operator.definition.customActions || []).find((spec) => (spec.key || spec.name) === key) || null;
+    }
+    isInstant(entry, operator) { // custom actions take no time and ignore locks unless they declare a `lock`
+      if (INSTANT_ACTIONS.includes(entry.action)) return true;
+      const custom = this.customAction(operator, entry);
+      return Boolean(custom) && !(custom.lock > 0);
+    }
     schedule(time, callback) {
       const entryIndex = this.currentEntryIndex; // scheduled work stays attributed to the action that started it
       const wrapped = () => { const previous = this.currentEntryIndex; this.currentEntryIndex = entryIndex; try { callback(); } finally { this.currentEntryIndex = previous; } };
@@ -355,7 +389,7 @@
       this.checkTacticals();
       actionList.forEach((entry, index) => {
         const operator = this.operators[entry.operator];
-        let start = INSTANT_ACTIONS.includes(entry.action) ? previousStart + (entry.extraDelay || 0) : Math.max(operator.lockEnd, previousStart) + (entry.extraDelay || 0); // tacticals take no time and ignore locks
+        let start = this.isInstant(entry, operator) ? previousStart + (entry.extraDelay || 0) : Math.max(operator.lockEnd, previousStart) + (entry.extraDelay || 0); // tacticals take no time and ignore locks
         if (entry.action === 'Switch') start = Math.max(start, operator.switchedAwayAt + SWITCH_BACK_LOCK);
         this.runUntil(start);
         const record = { index, operator: operator.name, action: entry.action, start };
@@ -366,7 +400,7 @@
         this.currentEntryIndex = index;
         this.perform(entry, operator, start, index);
         this.currentEntryIndex = undefined;
-        record.end = INSTANT_ACTIONS.includes(entry.action) ? start : Math.max(start, operator.lockEnd); record.controlled = this.controlled.name; record.afterOrder = this.orderCounter;
+        record.end = this.isInstant(entry, operator) ? start : Math.max(start, operator.lockEnd); record.controlled = this.controlled.name; record.afterOrder = this.orderCounter;
       });
       this.horizon = Math.max(0, ...this.operators.map((operator) => operator.lockEnd));
       this.runUntil(this.horizon);
@@ -390,7 +424,14 @@
         case 'Ultimate': return kit.ultimate ? null : 'operator has no ultimate';
         case 'PerfectDodge': return controlled ? null : 'only the controlled operator can dodge';
         case 'Tactical': return !operator.tactical ? 'no tactical equipped' : operator.tacticalUses > 0 ? null : 'no tactical uses left';
-        default: return null;
+        default: {
+          if (!entry.action.startsWith(OPERATOR_ACTION_PREFIX)) return null;
+          const custom = this.customAction(operator, entry);
+          if (!custom) return 'unknown operator action';
+          if (typeof custom.condition !== 'function') return null;
+          const verdict = custom.condition(new AbilityContext(this, operator)); // a string is the reason; false is a generic refusal
+          return typeof verdict === 'string' ? verdict : verdict === false ? `${custom.name}: condition not met` : null;
+        }
       }
     }
 
@@ -465,6 +506,14 @@
         this.emit('PerfectDodge', { source: ability });
       } else if (entry.action === 'Tactical') {
         this.useTactical(operator, true); ability.setLabel('Tactical: ' + operator.tactical.name);
+      } else if (entry.action.startsWith(OPERATOR_ACTION_PREFIX)) { // the operator's own manual input; the script decides what happens (and may ability.warn)
+        const custom = this.customAction(operator, entry);
+        ability.category = custom.category || 'OperatorAction';
+        ability.setLabel(custom.label || custom.name);
+        if (custom.lock > 0) ability.lockFor(custom.lock);
+        this.emit('OperatorAction', { source: ability, key: custom.key || custom.name });
+        this.runAbility(custom.run(ability), ability);
+        this.checkTacticals();
       } else if (entry.action === 'Custom') { // scenario/test scripts: { script: function* (ability) {...}, lock?: seconds, category? }
         ability.lockFor(entry.lock || 0);
         if (['BattleSkill', 'ComboSkill', 'Ultimate'].includes(ability.category)) this.emit('SkillCast', { source: ability, category: ability.category });

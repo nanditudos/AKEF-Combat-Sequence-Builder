@@ -4,14 +4,6 @@
   const E = globalThis.Endfield, { mod } = E, K = E.opkit, { batk, P } = K, { dmg, atk, intensity, give } = E.dsl;
   const operators = E.data.operators;
   const hit = (ability, element, category, multiplier, extra = {}) => ability.hit({ element, category, multiplier, ...extra });
-  const resolveRandom2 = (ability, counterTable, outcomes) => {
-	  for (let x of outcomes) {
-		  x.p = counterTable[x.name] = x.p + ( counterTable[x.name] ?? 0 );
-	  }
-	  const result = ability.resolveRandom(outcomes)[0].outcome;
-	  counterTable[result.name] -= 1;
-	  return result;
-  };
   
   // =============================== Estella (4 star Guard) ===============================
   operators.Estella = {
@@ -404,6 +396,7 @@
   operators.Purrchena = {
     stars: 5, ultimateEnergyCost: 100, name: 'Purrchena', class: 'Defender', element: 'Physical', weaponType: 'Sword', mainAttribute: 'STR', secondaryAttribute: 'WIL', verified: false,
     baseStats: { HP: 5495, ATK: 309, STR: 168, AGL: 93, INT: 89, WIL: 113 },
+    initialFlags: { presentChances: {}, talentUltChanceUp: 0 },
     passives: [{ name: 'Talent: STR +60', modifiers:[ mod('STR', 60) ] }, P(2, mod('DEF', 20), mod('WIL', 20)), P(4, mod('UltimateEnergyCost', -0.15))],
     triggers: [
 		{ on: 'OperatorAttacked', apply: ({ owner }) => { owner.flags.hitWhileShield = true; } }, // the first attack on the shield holder is the block
@@ -455,8 +448,7 @@
 			{p: 1/3, kind: 'DoT', multiplier: 1.5, name: 'handicraft', priority: 2},
 			{p: 1/3, kind: 'heal', name: 'dessert', priority: 1}
 		  ]
-		  if (ability.operator.flags.presentChances === undefined) ability.operator.flags.presentChances = {};
-		  const result = resolveRandom2(ability, ability.operator.flags.presentChances, outcomes);
+		  const result = ability.resolveRandom2(ability.operator.flags.presentChances, outcomes);
 		  if (result.name=='bomb') purrchenaBomb(ability, 'ComboSkill');
 		  if (result.name=='handicraft') purrchenaHandicraft(ability, 'ComboSkill');
 		  if (result.name=='dessert') purrchenaYummyDessert(ability, 'ComboSkill');
@@ -468,14 +460,13 @@
 		ability.lockFor(0.5);
 		const specialChance = (ability.potential >= 1 ? 0.3 : 0.2) + (operator.flags.talentUltChanceUp ?? 0)*0.1;
 		operator.flags.talentUltChanceUp=0;
-		if (ability.operator.flags.presentChances === undefined) ability.operator.flags.presentChances = {};
 		for (let i=0; i<3; i++) {
 			const outcomes = [
 			  {p: (1-specialChance)/2, kind: 'damage', multiplier: 3, name: 'bomb', priority: 2},
 			  {p: (1-specialChance)/2, kind: 'DoT', multiplier: 1.5, name: 'handicraft', priority: 1},
 			  {p: specialChance, kind: 'effect', name: 'special', priority: 3}
 			]
-			const result = resolveRandom2(ability, ability.operator.flags.presentChances, outcomes);
+			const result = ability.resolveRandom2(ability.operator.flags.presentChances, outcomes);
 			if (result.name=='bomb') purrchenaBomb(ability, 'Ultimate');
 		    if (result.name=='handicraft') purrchenaHandicraft(ability, 'Ultimate');
 		    if (result.name=='special') purrchenaAmbassadorsSpecial(ability);
@@ -585,6 +576,7 @@
   operators.DaPan = {
     stars: 5, ultimateEnergyCost: 90, name: 'Da Pan', class: 'Striker', element: 'Physical', weaponType: 'Great Sword', mainAttribute: 'STR', secondaryAttribute: 'WIL', verified: false,
     baseStats: { HP: 5495, ATK: 303, STR: 175, AGL: 96, INT: 94, WIL: 102 },
+    initialFlags: { vulnerableReadyAt: 0 },
     passives: [{ name: 'Talent: STR +60', modifiers: [mod('STR', 60)] }, P(4, mod('UltimateEnergyCost', -0.15)), P(3, mod('STR', 15), mod('DamageBonus', 0.08, ['Physical']))],
     triggers: [
       { on: 'VulnerableConsumed', give: give('self', 'Reduce and Thicken', ({ event }) => [mod('DamageBonus', 0.06, ['Physical'])], 10, { maxStacks: 4 }) },//Check in-game behavior as description doe snot state how it works exactly
@@ -631,12 +623,6 @@
   };
   
   // =============================== Avywenna (5 star Striker) ===============================
-  const consumeTeamEffects = (team, effectName) => { // consumes every live stack and closes its timeline record
-	  const simulation = team.simulation, count = team.countStacks(effectName, simulation.now);
-	  for (const stack of team.stacks[effectName] || []) simulation.endEffect(stack.record);
-	  delete team.stacks[effectName];
-	  return count;
-  };
   operators.Avywenna = {
     stars: 5, ultimateEnergyCost: 100, name: 'Avywenna', class: 'Striker', element: 'Electric', weaponType: 'Polearm', mainAttribute: 'WIL', secondaryAttribute: 'AGL', verified: false,
     baseStats: { HP: 5495, ATK: 312, STR: 107, AGL: 106, INT: 110, WIL: 148 },
@@ -650,8 +636,8 @@
         ability.spendSkillPoints(100);
 		ability.lockFor(0.5);
 		//console.log(ability.team)
-		const thunderlance = consumeTeamEffects(ability.team,'Thunderlance');
-		const thunderlanceEX = consumeTeamEffects(ability.team,'Thunderlance EX');
+		const thunderlance = ability.consumeTeamEffects('Thunderlance');
+		const thunderlanceEX = ability.consumeTeamEffects('Thunderlance EX');
 		ability.dealStagger(5);
 		hit(ability, 'Electric', 'BattleSkill', 1.5);
 		const enemySusceptible = ability.enemy.status.hasSusceptibility('Electric');
@@ -692,6 +678,7 @@
   operators.Arclight = {
     stars: 5, ultimateEnergyCost: 90, name: 'Arclight', class: 'Vanguard', element: 'Electric', weaponType: 'Sword', mainAttribute: 'AGL', secondaryAttribute: 'INT', verified: false,
     baseStats: { HP: 5495, ATK: 306, STR: 107, AGL: 145, INT: 123, WIL: 100 },
+    initialFlags: { wildlandTrekker: 0 },
     passives: [{ name: 'Talent: AGL +60', modifiers: [mod('AGL', 60)] }, P(4, mod('UltimateEnergyCost', -0.15)), P(3, mod('AGL', 15), mod('INT', 15))],
     triggers: [
     ],
@@ -712,7 +699,6 @@
 			ability.dealStagger(5);
 			hit(ability, 'Electric', 'BattleSkill', 4.05);
 			ability.restoreSkillPoints(ability.potential >= 1 ? 50 : 40);
-			if (ability.operator.flags.wildlandTrekker === undefined) ability.operator.flags.wildlandTrekker=0;
 			ability.operator.flags.wildlandTrekker+=1;
 			if (ability.operator.flags.wildlandTrekker == (ability.potential >= 5 ? 2 : 3)) {
 				ability.operator.flags.wildlandTrekker = 0;
@@ -753,6 +739,7 @@
   operators.Alesh = {
     stars: 5, ultimateEnergyCost: 100, name: 'Alesh', class: 'Vanguard', element: 'Cryo', weaponType: 'Sword', mainAttribute: 'STR', secondaryAttribute: 'INT', verified: false,
     baseStats: { HP: 5495, ATK: 309, STR: 158, AGL: 95, INT: 125, WIL: 89 },
+    initialFlags: { finChances: {}, flashFrozenAt: -Infinity },
     passives: [{ name: 'Talent: STR +60', modifiers: [mod('STR', 60)] }, P(4, mod('UltimateEnergyCost', -0.15)), P(2, mod('STR', 15), mod('INT', 15))],
     triggers: [
 	  { on: 'EnemyDefeated', when: ({ event }) => event.source.category == 'Ultimate', apply: ({ owner, simulation }) => simulation.contextFor(owner, 'Ultimate').restoreSkillPoints(15) }, // max +75 on top of the base 25
@@ -787,8 +774,7 @@
 		    {p: rareFinChance, kind: 'effect', multiplier: 4.8, name: 'rareFin', priority: 2},
 			{p: 1-rareFinChance, kind: 'damage', multiplier: 3, name: 'normalFin', priority: 1}
 		  ]
-		  if (ability.operator.flags.finChances === undefined) ability.operator.flags.finChances = {};
-		  const result = resolveRandom2(ability, ability.operator.flags.finChances, outcomes);
+		  const result = ability.resolveRandom2(ability.operator.flags.finChances, outcomes);
 		  if (result.name=='rareFin') {
 			  ability.restoreSkillPoints(15);
 			  hit(ability, 'Physical', 'ComboSkill', 4.8);
