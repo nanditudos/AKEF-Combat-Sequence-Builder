@@ -10,7 +10,7 @@
 
   // =============================== Endministrator (6 star Guard) ===============================
   operators.Endministrator = {
-    stars: 6, ultimateEnergyCost: 80, name: 'Endministrator', class: 'Guard', element: 'Physical', weaponType: 'Sword', mainAttribute: 'AGL', secondaryAttribute: 'STR', verified: false,
+    defaultPotential: 4, stars: 6, ultimateEnergyCost: 80, name: 'Endministrator', class: 'Guard', element: 'Physical', weaponType: 'Sword', mainAttribute: 'AGL', secondaryAttribute: 'STR', verified: false,
     baseStats: { HP: 5495, ATK: 319, STR: 123, AGL: 140, INT: 96, WIL: 107 },
     passives: [{ name: 'Talent: AGL +60', modifiers: [mod('AGL', 60)] }, P(4, intensity(16))], // P5 is not known yet
     triggers: [

@@ -522,6 +522,225 @@ Endfield.testsDone = (async function () {
   check('Pogranichnik: Steel Oath is gone afterwards', r.operators[0].stackCount('Steel Oath', r.now), 0);
   check('Pogranichnik: recovering 80 SP with his skills grants Fervent Morale', r.effectTimeline.filter((e) => e.name === 'Fervent Morale').length >= 1 ? 1 : 0, 1);
 
+  // ---- batch 4: Argent Flow, Laevatain, Typhoeus, Kay ----
+  {
+    const stackOf = (run, index, name) => run.operators[index].stackCount(name, run.now);
+    const addTo = (name, count, cap = 99) => script(0, function* (a) { a.addStacks(a.operator, name, count, { modifiers: [], duration: 999, maxStacks: cap }); }, { lock: 0 });
+    // --- Argent Flow
+    let t = crew([withUE('ArgentFlow')]);
+    t.run([step(0, 'BattleSkill')]);
+    check('Argent Flow: normal battle skill = 350% Physical + Lift (Vulnerable on a clean enemy)', hitsOf(t, (h) => h.multiplier === 3.5 && h.category === 'BattleSkill').length * 10 + t.enemy.status.vulnerableStacks(t.now), 11);
+    t = crew([withUE('ArgentFlow')]);
+    t.run([script(0, function* (a) { a.applyVulnerable(1); }, { lock: 0 }), step(0, 'ComboSkill')]);
+    check('Argent Flow: combo opens on every Vulnerable application; 360% + Electric Infliction + Bolt Rush ready', hitsOf(t, (h) => h.multiplier === 3.6).length * 100 + (t.enemy.status.activeInfliction(t.now) ? 10 : 0) + (t.operators[0].hasEffect('Bolt Rush', t.now) ? 1 : 0) + warned(t, /combo/) * 1000, 111);
+    t = crew([withUE('ArgentFlow')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Electric', 2); a.openComboWindow(); }, { lock: 0 }), step(0, 'ComboSkill'), step(0, 'BattleSkill')]);
+    check('Argent Flow: Bolt Rush consumes the 3 Electric Infliction -> Electrification level 4 (1 + stacks), 700%, +1 Vulnerable', t.enemy.status.reactionLevel('Electrification', t.now - 0.01) * 1000 + hitsOf(t, (h) => h.multiplier === 7).length * 100 + t.enemy.status.vulnerableStacks(t.now) * 10 + (t.enemy.status.activeInfliction(t.now) ? 1 : 0), 4110);
+    check('Argent Flow: Zenith of Voltmancy gives 4 Sunderization stacks and his Electrification raises all damage taken', t.operators[0].flags.sunder.stacks * 10 + (t.enemy.status.modifiers(t.now - 0.01).some((m) => m.stat === 'DamageTaken' && (!m.tags || !m.tags.length)) ? 1 : 0), 41);
+    check('Argent Flow: Bolt Rush used up (next battle skill is the normal one)', t.operators[0].hasEffect('Bolt Rush', t.now) ? 1 : 0, 0);
+    check('Argent Flow: Bolt Rush gives the team Arts Intensity +45', t.operators[0].sheet.sum('ArtsIntensity'), 45);
+    t.run([script(0, function* (a) { a.applyPhysicalStatus('Crush'); }, { lock: 0 })]);
+    const explosion = hitsOf(t, (h) => h.label === 'Sunderization explosion');
+    check('Argent Flow: Crush with Sunderization -> x1.2 and one explosion of stacks x 330% x (1 + 0.6% x Arts Intensity)', hitsOf(t, (h) => h.category === 'Status' && Math.abs(h.multiplier - 3.6) < 1e-9).length * 10 + explosion.length, 11);
+    check('Argent Flow: explosion multiplier', explosion[0] ? explosion[0].multiplier : 0, 4 * 3.3 * (1 + 0.006 * 45), 1e-6);
+    check('Argent Flow: the explosion uses the stacks up', t.operators[0].flags.sunder ? 1 : 0, 0);
+    t = crew([withUE('ArgentFlow', { potential: 1 })]);
+    t.run([script(0, function* (a) { a.applyReaction('Electric', 2); a.applyVulnerable(1); a.applyPhysicalStatus('Crush'); }, { lock: 0 })]);
+    check('Argent Flow P1: Crush x1.4 (Vulnerable 1: 3 x 1.4)', hitsOf(t, (h) => Math.abs(h.multiplier - 4.2) < 1e-9).length, 1);
+    t = crew([withUE('ArgentFlow', { potential: 5 })]);
+    t.run([script(0, function* (a) { a.applyReaction('Electric', 1); }, { lock: 0 }), script(0, function* (a) { a.applyVulnerable(1); a.applyPhysicalStatus('Crush'); }, { lock: 0 })]);
+    check('Argent Flow P5: explosion bonus per Arts Intensity x1.2', (hitsOf(t, (h) => h.label === 'Sunderization explosion')[0] || { multiplier: 0 }).multiplier, 3.3 * (1 + 0.0072 * t.operators[0].sheet.sum('ArtsIntensity')), 1e-6);
+    t = crew([withUE('ArgentFlow', { potential: 3 })]);
+    t.run([script(0, function* (a) { a.applyInfliction('Electric', 3); a.openComboWindow(); }, { lock: 0 }), step(0, 'ComboSkill'), step(0, 'BattleSkill')]);
+    check('Argent Flow P3: 4 stacks consumed -> Electric DMG +6% x 4', t.operators[0].sheet.sum('DamageBonus', ['Electric']) > 0 ? Math.round(stackOf(t, 0, 'Bolt Rush: Electric DMG')) : -1, 4);
+    t = crew([withUE('ArgentFlow')]);
+    t.run([script(0, function* (a) { a.applyVulnerable(1); }, { lock: 0 }), step(0, 'Ultimate')]);
+    check('Argent Flow: ultimate 175% + 500% (+Electric Infliction) + 750% (+ Crush)', hitsOf(t, (h) => h.category === 'Ultimate').map((h) => h.multiplier).join(',') === '1.75,5,7.5' ? 1 : 0, 1);
+
+    // --- Laevatain
+    t = crew([withUE('Laevatain')]);
+    t.run([step(0, 'BattleSkill')]);
+    check('Laevatain: battle skill 140% explosion + 4 x 14% and 1 Melting Flame', hitsOf(t, (h) => h.category === 'BattleSkill').length * 10 + stackOf(t, 0, 'Melting Flame'), 51);
+    t = crew([me('Laevatain')]);
+    t.run([addTo('Melting Flame', 4, 4), step(0, 'BattleSkill')]);
+    check('Laevatain: with 4 stacks the additional 770% hit lands, forced Combustion, +100 UE, stacks reset to 1', hitsOf(t, (h) => h.multiplier === 7.7).length * 1000 + t.enemy.status.reactionLevel('Combustion', t.now - 0.01) * 100 + Math.round(t.operators[0].ultimateEnergy) / 1 + stackOf(t, 0, 'Melting Flame') * 10000, 11207); // 100 from the hit, 7 from the 100 SP spent
+    t = crew([me('Laevatain', { potential: 3 })]);
+    t.run([addTo('Melting Flame', 4, 4), step(0, 'BattleSkill')]);
+    check('Laevatain P3: Combustion lasts 7.5s', Math.round(t.effectTimeline.filter((e) => e.name === 'Combustion' && e.target === 'Enemy').map((e) => e.end - e.start)[0] * 10), 75);
+    t = crew([me('Laevatain', { potential: 1 })]);
+    t.run([addTo('Melting Flame', 4, 4), step(0, 'BattleSkill')]);
+    check('Laevatain P1: additional attack x1.2 and 20 SP returned', hitsOf(t, (h) => Math.abs(h.multiplier - 9.24) < 1e-9).length * 100 + t.eventLog.filter((e) => e.type === 'SkillSPReturned' && e.amount === 20).length, 101);
+    t = crew([me('Laevatain')]);
+    t.run([script(0, function* (a) { a.applyReaction('Heat', 1); }, { lock: 0 }), step(0, 'ComboSkill')]);
+    check('Laevatain: combo opens on Combustion; 540%, +1 Melting Flame, +25 UE', hitsOf(t, (h) => h.multiplier === 5.4).length * 1000 + stackOf(t, 0, 'Melting Flame') * 100 + Math.round(t.operators[0].ultimateEnergy) + warned(t, /combo/) * 10000, 1125);
+    t = crew([me('Laevatain')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Heat', 2); }, { lock: 0 }), ...basicAttacks(0, 5)]);
+    check('Laevatain: Scorching Heart absorbs 2 Heat Infliction on a Final Strike -> 2 Melting Flame', stackOf(t, 0, 'Melting Flame') * 10 + (t.enemy.status.activeInfliction(t.now) ? 1 : 0), 20);
+    t = crew([me('Laevatain')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Heat', 4); }, { lock: 0 }), ...basicAttacks(0, 5)]);
+    check('Laevatain: 4 Melting Flame -> ignores 20 Heat resistance for 20s', t.operators[0].hasEffect('Scorching Heart', t.now) ? 1 : 0, 1);
+    t = crew([withUE('Laevatain'), me('Estella')]);
+    t.run([step(1, 'Switch'), step(0, 'Ultimate')]);
+    check('Laevatain: the ultimate makes her the controlled operator and starts Twilight (300 UE)', (t.controlled === t.operators[0] ? 1 : 0) + (t.operators[0].inForm('Twilight', 1) ? 10 : 0), 11);
+    t = crew([withUE('Laevatain')]);
+    t.run([step(0, 'Ultimate'), ...basicAttacks(0, 4)]);
+    check('Laevatain: Twilight BATK multipliers', same(hitsOf(t, (h) => h.category === 'BasicAttack').map((h) => h.multiplier).join(), '1.46,1.82,2.6,4.56'), 1);
+    check('Laevatain: the Final Strike (SEQ 4) absorbs the Heat Infliction SEQ 3 applied -> 1 Melting Flame', (t.enemy.status.activeInfliction(t.now) ? 10 : 0) + stackOf(t, 0, 'Melting Flame'), 1);
+    t = crew([withUE('Laevatain')]);
+    t.run([step(0, 'Ultimate'), ...basicAttacks(0, 3)]);
+    check('Laevatain: Twilight SEQ 3 applies Heat Infliction', t.enemy.status.activeInfliction(t.now) && t.enemy.status.activeInfliction(t.now).element === 'Heat' ? 1 : 0, 1);
+    t = crew([withUE('Laevatain', { potential: 5 })]);
+    t.run([step(0, 'Ultimate'), ...basicAttacks(0, 1)]);
+    check('Laevatain P5: Twilight BATK x1.2', hitsOf(t, (h) => h.category === 'BasicAttack')[0].multiplier, 1.46 * 1.2, 1e-9);
+    t = crew([withUE('Laevatain')]);
+    t.run([step(0, 'Ultimate'), step(0, 'BattleSkill')]);
+    check('Laevatain: battle skill during Twilight = 330% + 370%', hitsOf(t, (h) => h.category === 'BattleSkill').map((h) => h.multiplier).join() === '3.3,3.7' ? 1 : 0, 1);
+    t = crew([withUE('Laevatain', { potential: 5 })]);
+    t.run([step(0, 'Ultimate'), script(0, function* (a) { a.announce('EnemyDefeated'); }, { lock: 0 })]);
+    check('Laevatain P5: a defeated enemy extends Twilight by 1s', t.operators[0].formUntil, 16);
+    t = crew([me('Laevatain')]);
+    t.run([script(0, function* (a) { a.operator.flags.x = 1; }, { lock: 0 }), { operator: 0, action: 'TakeDamage', hp: 30 }]);
+    check('Laevatain: Re-Ignition gives Protection below 40% HP', t.operators[0].hasEffect('Protected', t.now) ? 1 : 0, 1);
+
+    // --- Typhoeus
+    t = crew([withUE('Typhoeus')]);
+    t.run([step(0, 'BattleSkill')]);
+    check('Typhoeus: starts with 4 Signs; battle skill 50% initial shot and Hovering', stackOf(t, 0, 'Sign') * 100 + hitsOf(t, (h) => h.multiplier === 0.5).length * 10 + (t.operators[0].hasEffect('Hovering', t.now) ? 1 : 0), 411);
+    t = crew([withUE('Typhoeus')]);
+    t.run([step(0, 'BattleSkill'), ...Array.from({ length: 5 }, () => step(0, 'Operator:ABATK'))]);
+    const aerial = hitsOf(t, (h) => h.category === 'BasicAttack').map((h) => +h.multiplier.toFixed(3)).join();
+    check('Typhoeus: five Aerial BATK = 65% x4, then a Power Shot Final Strike (100% x 1.6)', same(aerial, '0.65,0.65,0.65,0.65,1.6'), 1);
+    check('Typhoeus: the 5th is a Final Strike (+20 SP) and a Power Shot (Nature Burst, +1 Sign); hover ends', t.eventLog.filter((e) => e.type === 'FinalStrike').length * 100 + t.eventLog.filter((e) => e.type === 'ArtsBurst').length * 10 + stackOf(t, 0, 'Sign') + (t.operators[0].hasEffect('Hovering', t.now) ? 1000 : 0), 115);
+    t = crew([me('Typhoeus')]);
+    t.run([step(0, 'Operator:ABATK')]);
+    check('Typhoeus: Aerial BATK needs Hovering', warned(t, /not hovering/), 1);
+    t = crew([me('Typhoeus')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Nature', 2); }, { lock: 0 }), step(0, 'BattleSkill'), step(0, 'Operator:ABATK')]);
+    check('Typhoeus: an Aerial BATK on a Nature-inflicted enemy consumes 1 stack, +1 Sign, +12 UE', (t.enemy.status.activeInfliction(t.now) ? t.enemy.status.activeInfliction(t.now).stacks : 0) * 1000 + stackOf(t, 0, 'Sign') * 100 + Math.round(t.operators[0].ultimateEnergy), 1000 + 600 + 19); // 2 stacks applied = one Burst (+1 Sign), the Aerial BATK takes 1 (+1 Sign, +12 UE, +7 from the 100 SP)
+    t = crew([me('Typhoeus')]);
+    t.run([addTo('Hunting Arrow', 2, 4), step(0, 'BattleSkill'), step(0, 'Operator:ABATK')]);
+    check('Typhoeus: a Hunting Arrow makes a Power Shot (x1.6, forced Nature Burst) and is used up', hitsOf(t, (h) => h.category === 'BasicAttack').map((h) => +h.multiplier.toFixed(3)).join() === '1.04' ? 1000 + stackOf(t, 0, 'Hunting Arrow') * 100 + t.eventLog.filter((e) => e.type === 'ArtsBurst').length : 0, 1101);
+    t = crew([me('Typhoeus')]);
+    t.run([script(0, function* (a) { for (let i = 0; i < 4; i++) a.applyArtsBurst('Nature'); }, { lock: 0 }), step(0, 'ComboSkill'), script(0, function* () {}, { lock: 7 })]);
+    check('Typhoeus: 4 Nature Bursts take her to 8 Signs and open the combo; all Signs become 4 Hunting Arrows', stackOf(t, 0, 'Hunting Arrow') * 100 + stackOf(t, 0, 'Sign') * 10 + warned(t, /combo/), 400);
+    check('Typhoeus: combo hit 200% plus 6 Barrage Array ticks of 100%, Slow, Nature Burst Damage Taken +10%', hitsOf(t, (h) => h.category === 'ComboSkill').length * 100 + t.enemy.status.modifiers(1).filter((m) => m.stat === 'DamageTaken' && m.value === 0.1).length, 701);
+    t = crew([me('Typhoeus', { potential: 3 })]);
+    t.run([script(0, function* (a) { for (let i = 0; i < 4; i++) a.applyArtsBurst('Nature'); }, { lock: 0 }), step(0, 'ComboSkill')]);
+    check('Typhoeus P3: Barrage Array Nature Burst Damage Taken +16%', t.enemy.status.modifiers(1).filter((m) => m.stat === 'DamageTaken' && Math.abs(m.value - 0.16) < 1e-9).length, 1);
+    t = crew([withUE('Typhoeus')]);
+    t.run([step(0, 'Ultimate'), ...Array.from({ length: 5 }, () => step(0, 'Operator:ABATK'))]);
+    check('Typhoeus: ultimate 300% + 2 Hunting Arrows; the next 5 Aerial BATK add Hail of Arrows 75% x4 + 200%', hitsOf(t, (h) => h.category === 'Ultimate').map((h) => h.multiplier).join() === '3,0.75,0.75,0.75,0.75,2' ? 1 : 0, 1);
+    t = crew([withUE('Typhoeus', { potential: 5 })]);
+    t.run([step(0, 'Ultimate')]);
+    check('Typhoeus P5: ultimate x1.2 and 3 Hunting Arrows', Math.round(hitsOf(t, (h) => h.category === 'Ultimate')[0].multiplier * 10) * 10 + stackOf(t, 0, 'Hunting Arrow'), 363);
+
+    // --- Kay
+    t = crew([me('Kay')]);
+    t.run([step(0, 'BasicAttack')]);
+    check('Kay: starts with 3 Weapons', stackOf(t, 0, 'Weapon'), 3);
+    t = crew([me('Kay', { potential: 1 })]);
+    t.run([step(0, 'BasicAttack')]);
+    check('Kay P1: enters battle with 1 Hot Edgy Naives', stackOf(t, 0, 'Hot Edgy Naives'), 1);
+    t = crew([me('Kay')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Nature', 1); }, { lock: 0 }), step(0, 'ComboSkill')]);
+    check('Kay: combo opens on Nature Infliction; 70%, +12 SP, Nature Burst, 1 Weapon thrown', hitsOf(t, (h) => h.multiplier === 0.7).length * 1000 + t.eventLog.filter((e) => e.type === 'ArtsBurst').length * 100 + stackOf(t, 0, 'Weapon') * 10 + t.operators[0].flags.thrown + warned(t, /combo/) * 10000, 1000 + 100 + 20 + 1);
+    t = crew([me('Kay')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Nature', 1); }, { lock: 0 }), step(0, 'ComboSkill'), step(0, 'Operator:SalvageWeapon')]);
+    check('Kay: salvaging the thrown Weapon gives a Hot Edgy Naives stack and the team Arts + Nature DMG +1.5%', stackOf(t, 0, 'Weapon') * 100 + stackOf(t, 0, 'Hot Edgy Naives') * 10 + t.operators[0].flags.thrown, 310);
+    check('Kay: the salvage buff gives Nature DMG +3% in total', Math.round(t.operators[0].sheet.sum('DamageBonus', ['Nature', 'Arts']) * 1000), 30);
+    t = crew([me('Kay')]);
+    t.run([step(0, 'Operator:SalvageWeapon')]);
+    check('Kay: nothing to salvage warns', warned(t, /no thrown Weapon/), 1);
+    t = crew([me('Kay')]);
+    t.run([addTo('Hot Edgy Naives', 3, 3), step(0, 'BattleSkill')]);
+    check('Kay: battle skill with 3 Hot Edgy Naives = 300% + 3 x 100%, consumes them, forced Combustion', hitsOf(t, (h) => h.category === 'BattleSkill').map((h) => h.multiplier).join() === '6' ? 1000 + stackOf(t, 0, 'Hot Edgy Naives') * 100 + t.enemy.status.reactionLevel('Combustion', t.now - 0.01) : 0, 1001);
+    t = crew([me('Kay', { potential: 3 })]);
+    t.run([addTo('Hot Edgy Naives', 1, 3), step(0, 'BattleSkill')]); // P1+ starts with 1
+    check('Kay P3: 300% + 2 x 120%', hitsOf(t, (h) => h.category === 'BattleSkill')[0].multiplier, 5.4, 1e-9);
+    t = crew([me('Kay')]);
+    t.run([script(0, function* (a) { a.operator.flags.thrown = 2; }, { lock: 0 }), step(0, 'BattleSkill')]);
+    check('Kay: the battle skill first salvages every thrown Weapon (2 stacks -> 500%)', hitsOf(t, (h) => h.category === 'BattleSkill')[0].multiplier, 5, 1e-9);
+    t = crew([withUE('Kay')]);
+    t.run([step(0, 'Ultimate'), step(0, 'Operator:PickUpSnack')]);
+    check('Kay: ultimate 160/200/240% + 30 SP; a Picnic Snack gives 10 SP and treatment', hitsOf(t, (h) => h.category === 'Ultimate').map((h) => h.multiplier).join() === '1.6,2,2.4' ? 100 + t.eventLog.filter((e) => e.type === 'TreatmentGranted').length * 10 + (t.operators[0].flags.snacks === 2 ? 1 : 0) : 0, 111);
+    t = crew([me('Kay')]);
+    t.run([step(0, 'Operator:PickUpSnack')]);
+    check('Kay: no snack warns', warned(t, /no Picnic Snack/), 1);
+    t = crew([me('Kay')]);
+    t.run([script(0, function* (a) { a.announce('EnemyStaggered'); a.announce('StaggerNode'); }, { lock: 0 })]);
+    check('Kay: Have a Waffle! drops one Waffle per 20s', t.operators[0].flags.snacks, 1);
+    // engine additions used by this batch
+    t = crew([me('Kay')]);
+    t.run([script(0, function* (a) { a.applyInfliction('Nature', 3); a.consumeInfliction('Nature', 1); }, { lock: 0 })]);
+    check('engine: consumeInfliction(element, maxStacks) takes only that many', t.enemy.status.activeInfliction(t.now).stacks, 2);
+    t = crew([me('Kay')]);
+    t.run([script(0, function* (a) { a.applyArtsBurst('Nature', { scale: 2 }); }, { lock: 0 })]);
+    check('engine: applyArtsBurst scale multiplies the Burst', hitsOf(t, (h) => h.subtype === 'ArtsBurst')[0].multiplier, 3.2, 1e-9);
+  }
+
+  // ---- enemy levels and fallbacks; per-operator loadouts ----
+  {
+    const B2 = E.builder, enemies = E.data.enemies;
+    const bare = E.completeEnemy({ name: 'Bare', hp: 5 });
+    check('enemy fallback: defense', bare.defense, 100); check('enemy fallback: stagger capacity', bare.staggerCapacity, 60);
+    check('enemy fallback: recovery', bare.staggeredRecovery, 6); check('enemy fallback: finisher SP', bare.finisherSP, 25);
+    check('enemy fallback: can be lifted', bare.canBeLifted === true ? 1 : 0, 1); check('enemy fallback: tier', bare.tier === 'Common' ? 1 : 0, 1);
+    check('enemy fallback: nodes empty', bare.staggerNodes.length, 0); check('enemy fallback: resistance 0', Object.values(bare.resistance).every((v) => v === 0) ? 1 : 0, 1);
+    check('enemy fallback: hp missing is flagged', E.completeEnemy({ name: 'NoHP' }).hpDefined ? 1 : 0, 0);
+    enemies.ZZLeveled = { name: 'Leveled', hp: 1000, defense: 150, resistance: { Heat: 10, Cryo: 5 }, levels: { 70: { hp: 5000, defense: 200, resistance: { Heat: 20 } }, 50: { hp: 2000 } } };
+    enemies.AALeveled = { name: 'Aardvark', levels: { 10: { hp: 1 } }, defaultLevel: 10 };
+    check('levels: sorted list', E.enemyLevels('ZZLeveled').join(',') === '50,70' ? 1 : 0, 1);
+    check('levels: default is the highest', E.defaultEnemyLevel('ZZLeveled'), 70);
+    check('levels: explicit defaultLevel', E.defaultEnemyLevel('AALeveled'), 10);
+    const lv50 = E.resolveEnemy('ZZLeveled', 50), lv70 = E.resolveEnemy('ZZLeveled', 70);
+    check('level 50: own hp', lv50.hp, 2000); check('level 50: falls back to enemy defense', lv50.defense, 150); check('level 50: falls back to enemy resistance', lv50.resistance.Heat, 10);
+    check('level 70: hp', lv70.hp, 5000); check('level 70: defense', lv70.defense, 200); check('level 70: resistance overridden per element', lv70.resistance.Heat, 20);
+    check('level 70: other element from the enemy', lv70.resistance.Cryo, 5); check('level 70: untouched element from the fallback', lv70.resistance.Nature, 0);
+    check('level 70: level number', lv70.level, 70);
+    check('unknown level -> default level', E.resolveEnemy('ZZLeveled', 60).hp, 5000);
+    check('no level given -> default level', E.resolveEnemy('ZZLeveled', null).hp, 5000);
+    check('level preset stagger fallback', E.resolveEnemy('ZZLeveled', 50).staggerCapacity, 60);
+    check('enemy list is alphabetical', E.enemyList().map(([, name]) => name).join('|') === E.enemyList().map(([, name]) => name).sort((a, b) => a.localeCompare(b)).join('|') ? 1 : 0, 1);
+    check('enemy list: Aardvark before Leveled', E.enemyList().findIndex(([key]) => key === 'AALeveled') < E.enemyList().findIndex(([key]) => key === 'ZZLeveled') ? 1 : 0, 1);
+    const levelState = B2.defaultState(); levelState.enemy = 'ZZLeveled'; levelState.enemyLevel = 50;
+    check('builder: chosen level reaches the simulation', B2.prepare(levelState).options.enemy.hp, 2000);
+    check('builder: simulation runs on a leveled enemy', B2.simulate(levelState).error ? 1 : 0, 0);
+    check('simulation completes a partial enemy', new E.Simulation({ team: [{ operator: E.data.operators.ZhuangFangyi, potential: 0, gearPieces: [] }], enemy: { name: 'Partial', hp: 10 }, criticalMode: 'never' }).enemy.data.defense, 100);
+    delete enemies.ZZLeveled; delete enemies.AALeveled;
+
+    // loadouts
+    const perlicaDefault = B2.defaultSlot('Perlica');
+    check('default potential: 5 star -> P5', perlicaDefault.potential, 5);
+    check('default potential: 6 star -> P0', B2.defaultSlot('ZhuangFangyi').potential, 0);
+    check('default potential: Endministrator -> P4', B2.defaultSlot('Endministrator').potential, 4);
+    check('default equipment: Fangyi weapon', B2.defaultSlot('ZhuangFangyi').weapon === 'LoneBarge' ? 1 : 0, 1);
+    check('default equipment: none defined -> empty', B2.defaultSlot('Perlica').weapon === '' && B2.defaultSlot('Perlica').gear.armor === '' ? 1 : 0, 1);
+    check('default equipment: consumable never defaulted', B2.defaultSlot('ZhuangFangyi').consumable === '' && B2.defaultSlot('ZhuangFangyi').tactical === '' ? 1 : 0, 1);
+    for (const [key, operator] of Object.entries(E.data.operators)) {
+      const equipment = operator.defaultEquipment || {};
+      if (equipment.weapon) check(`${key}: default weapon exists and fits`, E.data.weapons[equipment.weapon] && E.data.weapons[equipment.weapon].type === operator.weaponType ? 1 : 0, 1);
+      for (const slotKey of B2.SLOT_KEYS) if (equipment[slotKey]) check(`${key}: default ${slotKey} exists`, E.data.gear.byName(equipment[slotKey]) ? 1 : 0, 1);
+    }
+    const team = B2.defaultState();
+    B2.selectOperator(team, 1, 'Perlica');
+    Object.assign(team.team[1], { potential: 2, weapon: 'WildWanderer', consumable: 'JakubsLegacy', tactical: 'StewMeeting', ue: 'full', rule: 'WIL>INT' }); team.team[1].gear.armor = 'Xiranflow Light Armor';
+    B2.selectOperator(team, 1, 'Gilberta');
+    check('switch: new operator starts from its defaults', team.team[1].potential, B2.defaultSlot('Gilberta').potential);
+    check('switch: old equipment does not carry over', team.team[1].gear.armor === '' && team.team[1].consumable === '' && team.team[1].ue === 'empty' ? 1 : 0, 1);
+    B2.selectOperator(team, 1, 'Perlica');
+    check('switch back: potential restored', team.team[1].potential, 2);
+    check('switch back: weapon, gear, consumable, tactical, UE and rule restored', ['WildWanderer', 'Xiranflow Light Armor', 'JakubsLegacy', 'StewMeeting', 'full', 'WIL>INT'].join('|') === [team.team[1].weapon, team.team[1].gear.armor, team.team[1].consumable, team.team[1].tactical, team.team[1].ue, team.team[1].rule].join('|') ? 1 : 0, 1);
+    B2.selectOperator(team, 1, '');
+    check('emptying a slot clears it', team.team[1].op === '' ? 1 : 0, 1);
+    B2.selectOperator(team, 2, 'Perlica');
+    check('remembered when emptied and reselected in another slot', team.team[2].potential, 2);
+    const stateTwo = B2.defaultState(); B2.selectOperator(stateTwo, 1, 'Perlica'); stateTwo.team[1].potential = 1;
+    const parsed = B2.parseSequence(B2.sequenceToText(B2.defaultState()));
+    B2.applySequence(stateTwo, parsed);
+    check('importing remembers the replaced operators', stateTwo.loadouts.Perlica.potential, 1);
+    check('defaultState has an empty loadout memory', Object.keys(B2.defaultState().loadouts).length, 0);
+  }
+
   // In-game calibration (your measurements)
   const perlicaGear = ['Qingbo Light Armor', 'Eternal Xiranite Gloves T1', 'Qingbo Cask', 'Qingbo Cask'].map((n) => d.gear.byName(n));
   r = crew([{ operator: O.Perlica, potential: 5, weapon: d.weapons.WildWanderer, gearPieces: perlicaGear }]);

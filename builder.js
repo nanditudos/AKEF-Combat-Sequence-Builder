@@ -11,9 +11,35 @@
     gear: { armor: gear[0] || '', gloves: gear[1] || '', kit1: gear[2] || '', kit2: gear[3] || '' },
     locks: { armor: false, gloves: false, kit1: false, kit2: false, weapon: false, consumable: false, set: false },
   });
+  // ---------- per-operator loadouts ----------
+  // Equipment, potential, UE, rule, consumable and tactical belong to the OPERATOR: choosing an operator for a slot loads what that operator wore last
+  // (state.loadouts), or the operator's defaults the first time. Operator definition fields (all optional):
+  //   defaultEquipment: { weapon, armor, gloves, kit1, kit2 }   missing / unknown entries stay empty ("-"); consumable and tactical are never defaulted
+  //   defaultPotential: 0..5   otherwise 5 for 4 and 5 star operators, 0 for 6 star operators
+  const defaultPotential = (operator) => operator.defaultPotential !== undefined ? Math.max(0, Math.min(5, Math.round(operator.defaultPotential))) : (operator.stars || 6) <= 5 ? 5 : 0;
+  function defaultSlot(opKey) {
+    const operator = D.operators[opKey], slot = newSlot(opKey);
+    if (!operator) return slot;
+    const equipment = operator.defaultEquipment || {};
+    slot.potential = defaultPotential(operator);
+    if (equipment.weapon && D.weapons[equipment.weapon] && D.weapons[equipment.weapon].type === operator.weaponType) slot.weapon = equipment.weapon;
+    for (const key of SLOT_KEYS) if (equipment[key] && D.gear.byName(equipment[key])) slot.gear[key] = equipment[key];
+    return slot;
+  }
+  const cloneSlot = (slot) => JSON.parse(JSON.stringify(slot));
+  // Puts opKey ('' = empty) into slot `index`; the previous operator's setup is remembered for when it comes back.
+  function selectOperator(state, index, opKey) {
+    state.loadouts = state.loadouts || {};
+    const current = state.team[index];
+    if (current && current.op) state.loadouts[current.op] = cloneSlot(current);
+    if (!opKey) { state.team[index] = newSlot(); return; }
+    const saved = state.loadouts[opKey], fresh = defaultSlot(opKey);
+    state.team[index] = saved ? { ...fresh, ...cloneSlot(saved), op: opKey, gear: { ...fresh.gear, ...saved.gear }, locks: { ...fresh.locks, ...saved.locks } } : fresh;
+  }
+
   const defaultState = () => ({
-    team: [newSlot('ZhuangFangyi', 'LoneBarge', ['Xiranflow Light Armor', 'Xiranflow Gloves', 'Xiranflow Baton', 'LYNX Slab']), newSlot(), newSlot(), newSlot()],
-    enemy: Object.keys(D.enemies)[0], crit: 'mean', startSP: 200, initialStagger: 0, startStaggeredFor: 0,
+    team: [defaultSlot('ZhuangFangyi'), newSlot(), newSlot(), newSlot()],
+    loadouts: {}, enemy: (E.enemyList()[0] || [''])[0], enemyLevel: null, crit: 'mean', startSP: 200, initialStagger: 0, startStaggeredFor: 0,
     actions: ['BattleSkill', 'BasicAttack', 'BasicAttack', 'BasicAttack', 'BasicAttack', 'BasicAttack'].map((action) => ({ slot: 0, action, extraDelay: 0 })),
   });
 
@@ -37,7 +63,7 @@
   function prepare(state) {
     const stats = state.team.map(slotStats);
     const filled = state.team.map((slot, index) => index).filter((index) => stats[index]);
-    const enemy = D.enemies[state.enemy];
+    const enemy = E.resolveEnemy(state.enemy, state.enemyLevel);
     if (!filled.length || !enemy) return { stats, filled, empty: true };
     const toSim = new Map(filled.map((slotIndex, simIndex) => [slotIndex, simIndex]));
     const members = filled.map((slotIndex) => {
@@ -173,7 +199,10 @@
     return { team, actions, notices };
   }
   // Replaces operators, equipment and actions; enemy, crit mode, start SP and the like stay as they are.
-  function applySequence(state, parsed) { state.team = parsed.team; state.actions = parsed.actions; return state; }
+  function applySequence(state, parsed) {
+    state.loadouts = state.loadouts || {};
+    for (const slot of state.team) if (slot.op) state.loadouts[slot.op] = cloneSlot(slot); // what was there is remembered per operator
+    state.team = parsed.team; state.actions = parsed.actions; return state; }
 
-  E.builder = { SLOT_KEYS, ACTIONS, ENEMY_ACTIONS, COLUMNS, OPERATOR_ACTION_PREFIX, SEQUENCE_FILE_NAME, newSlot, defaultState, slotStats, prepare, quickRun, simulate, actionsFor, actionLabel, exportSequence, sequenceToText, parseSequence, applySequence };
+  E.builder = { SLOT_KEYS, ACTIONS, ENEMY_ACTIONS, COLUMNS, OPERATOR_ACTION_PREFIX, SEQUENCE_FILE_NAME, newSlot, defaultSlot, defaultPotential, selectOperator, defaultState, slotStats, prepare, quickRun, simulate, actionsFor, actionLabel, exportSequence, sequenceToText, parseSequence, applySequence };
 })();

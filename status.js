@@ -69,10 +69,10 @@
       this.sim.emit('InflictionConsumed', { source, element: current.element, stacks: current.stacks });
       this.applyReaction(source, element, current.stacks, { natural: true });
     }
-    applyArtsBurst(source, element) {
+    applyArtsBurst(source, element, { scale = 1 } = {}) { // scale: multiplier of this Burst's damage (Typhoeus' Power Shot)
       this.sim.logInstant('Enemy', element + ' Burst', '', element + '_Burst');
       this.sim.emit('ArtsBurst', { source, element }); // weapon/set triggers apply before the Burst's own damage (measured)
-      source.hit({ element, category: 'Status', subtype: 'ArtsBurst', statusKind: 'ArtsStatus', label: element + ' Burst', multiplier: 1.6 });
+      source.hit({ element, category: 'Status', subtype: 'ArtsBurst', statusKind: 'ArtsStatus', label: element + ' Burst', multiplier: 1.6 * scale });
     }
     // options: { duration, debuffScale (Electrification), allDamageTaken (Electrification: DamageTaken for every damage type, not only Arts), shredScale (Corrosion max) }; default from definition.reactionOptions(source, element)
     applyReaction(source, element, level, options) { // always overwrites, resets everything, redeals the initial hit
@@ -89,7 +89,7 @@
       if (options.natural) source.hit({ element, category: 'Status', subtype: 'ArtsReaction', statusKind: 'ArtsStatus', label: name, multiplier: 0.8 + 0.8 * level }); // forced reactions deal no initial hit
       if (name === 'Combustion') { // hits at t=0 and every second through the duration (11 hits for 10s)
         for (let second = 0; second <= duration; second++) {
-          const tick = () => { if (!reaction.cancelled) this.sim.dealDamage(source.operator, snapshot, { element: 'Heat', category: 'Status', subtype: 'DoT', statusKind: 'ArtsStatus', label: name + ' DoT', multiplier: 0.12 + 0.12 * level }, source); };
+          const tick = () => { if (!reaction.cancelled) this.sim.dealDamage(source.operator, snapshot, { element: 'Heat', category: 'Status', subtype: 'DoT', statusKind: 'ArtsStatus', label: name + ' DoT', multiplier: (0.12 + 0.12 * level) * (options.dotScale || 1) }, source); };
           if (second === 0) tick(); else this.sim.schedule(now + second, tick);
         }
       }
@@ -101,9 +101,15 @@
       this.sim.emit('ReactionConsumed', { source, name, level: r.level, element: r.element });
       return r.level;
     }
-    consumeInfliction(element, source, eventName = 'InflictionConsumed') { // element optional: any; absorbInfliction passes 'InflictionAbsorbed'
+    consumeInfliction(element, source, eventName = 'InflictionConsumed', maxStacks = Infinity) { // element optional: any; absorbInfliction passes 'InflictionAbsorbed'; maxStacks: take only that many (the rest stays)
       const current = this.activeInfliction();
       if (!current || (element && current.element !== element)) return 0;
+      if (maxStacks < current.stacks) {
+        for (let i = 0; i < maxStacks; i++) this.sim.endEffect(current.records.pop());
+        current.stacks -= maxStacks;
+        this.sim.emit(eventName, { source, element: current.element, stacks: maxStacks });
+        return maxStacks;
+      }
       for (const record of current.records) this.sim.endEffect(record);
       this.infliction = null;
       this.sim.emit(eventName, { source, element: current.element, stacks: current.stacks });
@@ -198,7 +204,11 @@
         this.vulnerable.expires = -Infinity; // consume all
         this.sim.emit('VulnerableConsumed', { source, stacks });
         if (kind === 'Crush') this.sim.logInstant('Enemy', 'Crush', '', 'Crush', stacks);
-        if (kind === 'Crush') physicalHit((1.5 + 1.5 * stacks) * (1 + crushBonus));
+        if (kind === 'Crush') { // triggers may raise crush.bonus before the damage (event 'CrushDamage', any source): Argent Flow's Sunderization
+          const crush = { source, stacks, bonus: crushBonus };
+          this.sim.emit('CrushDamage', crush);
+          physicalHit((1.5 + 1.5 * stacks) * (1 + crush.bonus));
+        }
         if (kind === 'Breach') {
           physicalHit(0.5 + 0.5 * stacks);
           const aim = E.artsIntensityMultiplier(source.snapshotAttacker().artsIntensity);

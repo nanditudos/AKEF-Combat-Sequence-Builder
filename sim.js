@@ -81,7 +81,7 @@
     }
     inForm(name, now) { return this.form === name && this.formUntil > now; }
     currentForm(now) { return this.form && this.formUntil > now ? ((this.definition.kit.forms || {})[this.form] || {}) : null; }
-    activeSequence(now) { const form = this.currentForm(now); return form && form.basicAttackSequence ? { key: this.form, sequence: form.basicAttackSequence } : { key: 'base', sequence: this.definition.kit.basicAttackSequence }; }
+    activeSequence(now) { const form = this.currentForm(now); return form && form.basicAttackSequence ? { key: this.form, sequence: typeof form.basicAttackSequence === 'function' ? form.basicAttackSequence(this.potential) : form.basicAttackSequence } : { key: 'base', sequence: this.definition.kit.basicAttackSequence }; }
     ultimateEnergyMax(now) { this.sheet.currentTime = now; return this.sheet.ultimateEnergyCost(this.definition.ultimateEnergyCost || 0); } // the pool equals the (modified) ultimate cost
     addUltimateEnergyDirect(amount, now, ignoreBlock = false) { // no efficiency; overflow is lost
       if (amount > 0 && !ignoreBlock && (this.flags.blockUltimateEnergyUntil || 0) > now) return;
@@ -138,11 +138,11 @@
     snapshotAttacker() { this.operator.sheet.currentTime = this.now; return this.operator.sheet.snapshot(); }
     applyInfliction(element, stacks = 1) { for (let i = 0; i < stacks; i++) this.enemy.status.applyInfliction(this, element); this.simulation.emit('InflictionBatch', { source: this, element, stacks }); }
     applyReaction(element, level, options) { this.enemy.status.applyReaction(this, element, level, options); }
-    applyArtsBurst(element) { this.enemy.status.applyArtsBurst(this, element); }
+    applyArtsBurst(element, options) { this.enemy.status.applyArtsBurst(this, element, options); } // options.scale multiplies the Burst's damage
     applyVulnerable(stacks = 1) { this.enemy.status.applyVulnerable(this, stacks); }
     applyPhysicalStatus(kind, options) { return this.enemy.status.applyPhysicalStatus(this, kind, options); } // -> { effective, stacksConsumed }
     consumeReaction(name) { return this.enemy.status.consumeReaction(name, this); }
-    consumeInfliction(element) { return this.enemy.status.consumeInfliction(element, this); } // fires InflictionConsumed
+    consumeInfliction(element, maxStacks) { return this.enemy.status.consumeInfliction(element, this, 'InflictionConsumed', maxStacks); } // maxStacks: take only that many (default all) // fires InflictionConsumed
     absorbInfliction(element) { return this.enemy.status.consumeInfliction(element, this, 'InflictionAbsorbed'); } // same, but fires InflictionAbsorbed instead of InflictionConsumed
     gainUltimateEnergy(amount, { ignoreBlock = false } = {}) { this.operator.receiveUltimateEnergy(amount, this.now, ignoreBlock); } // ignoreBlock: gain even while blockUltimateEnergyUntil is active (an operator's own skills during her ultimate)
     dealStagger(amount) { this.enemy.addStagger(amount * (1 + this.operator.sheet.sum('StaggerEfficiency')), this.now); }
@@ -196,7 +196,9 @@
       if (this.operator.ultimateEnergy < cost - 1e-9) this.simulation.warn(`${this.operator.name}: ultimate cast with ${this.operator.ultimateEnergy.toFixed(1)}/${cost.toFixed(1)} UE`);
       this.operator.ultimateEnergy -= cost; // tacticals are checked after the cast has resolved (see castSkill)
     }
-    enterForm(name, duration) { this.simulation.logEffect(this.operator.name, 'Form: ' + name, { end: this.now + duration }); Object.assign(this.operator, { form: name, formUntil: this.now + duration, basicAttackIndex: 0 }); }
+    enterForm(name, duration) { const record = this.simulation.logEffect(this.operator.name, 'Form: ' + name, { end: this.now + duration }); Object.assign(this.operator, { form: name, formUntil: this.now + duration, formRecord: record, basicAttackIndex: 0 }); }
+    extendForm(seconds) { const operator = this.operator; if (!operator.form || operator.formUntil <= this.now) return false; operator.formUntil += seconds; if (operator.formRecord) operator.formRecord.end = operator.formUntil; return true; } // lengthens the running form (Laevatain P5)
+    takeControl() { const simulation = this.simulation, operator = this.operator; if (simulation.controlled !== operator) { simulation.controlled.switchedAwayAt = this.now; simulation.controlled.basicAttackIndex = 0; operator.basicAttackIndex = 0; simulation.controlled = operator; } } // like Switch: "becomes the controlled operator" (Laevatain's ultimate)
     // Hits of one cast can be spread over time WITHOUT delaying anything else: the whole script resolves at cast start, advance() only moves the timestamp of what follows.
     advance(seconds) { this.timeOffset = (this.timeOffset || 0) + seconds; this.simulation.virtualOffset = this.timeOffset; }
     // Random outcomes [{ p, kind: 'effect'|'damage'|'heal', priority?, ...payload }].
@@ -250,7 +252,7 @@
     // team: [{ operator, potential, weapon, gearPieces, startUltimateEnergy }]; first member starts controlled.
     constructor({ team, enemy, setBonuses = {}, criticalMode = 'mean', startingSP = 200, initialStagger = 0, startStaggeredFor = 0 }) {
       this.operators = team.map((member) => new OperatorState(member, setBonuses));
-      this.team = new Team(startingSP); this.enemy = new EnemyState(enemy); this.criticalMode = criticalMode;
+      this.team = new Team(startingSP); this.enemy = new EnemyState(E.completeEnemy(enemy)); this.criticalMode = criticalMode;
       this.controlled = this.operators[0]; this.now = 0; this.events = []; this.sequenceNumber = 0;
       this.damageLog = []; this.warnings = []; this.timeline = []; this.listeners = []; this.eventLog = [];
       this.enemy.status = new E.StatusEngine(this); this.triggerDepth = 0; this.flags = {}; this.effectTimeline = []; this.orderCounter = 0; this.currentEntryIndex = undefined; this.suppressOperatorLog = false; this.virtualOffset = 0;
@@ -483,6 +485,7 @@
         this.runAbility((function* () {
           yield ability.wait(attack.wait !== undefined ? attack.wait : attack.duration); // wait, THEN damage + effects (sequence entries may set `wait`)
           ability.hit({ element: kit.basicAttackElement, category: 'BasicAttack', subtype: attack.finalStrike ? 'FinalStrike' : undefined, multiplier: attack.multiplier });
+          if (attack.after) attack.after(ability); // optional per-entry effect after the hit (Laevatain's enhanced BATK 3 applies Heat Infliction)
           if (attack.finalStrike && isControlled) {
             const finalStrike = { source: ability, staggerBonus: 0 }; // triggers may add stagger bonus
             ability.simulation.emit('FinalStrike', finalStrike);

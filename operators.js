@@ -13,6 +13,7 @@
   // =============================== Zhuang Fangyi ===============================
   const electricInflicted = ({ simulation }) => enemyInflictionElement(simulation) === 'Electric';
   operators.ZhuangFangyi = {
+    defaultEquipment: { weapon: 'LoneBarge', armor: 'Xiranflow Light Armor', gloves: 'Xiranflow Gloves', kit1: 'Xiranflow Baton', kit2: 'LYNX Slab' },
     ultimateEnergyCost: 240, name: 'Zhuang Fangyi', class: 'Striker', element: 'Electric', weaponType: 'Arts Unit', mainAttribute: 'WIL', secondaryAttribute: 'INT', verified: false,
     baseStats: { HP: 5495, ATK: 326, STR: 99, AGL: 99, INT: 123, WIL: 184 },
     passives: [{ name: 'Talent: WIL +60', modifiers: [mod('WIL', 60)] }, P(2, mod('WIL', 20), mod('DamageBonus', 0.15, ['BattleSkill'])), P(4, mod('UltimateEnergyCost', -0.15))],

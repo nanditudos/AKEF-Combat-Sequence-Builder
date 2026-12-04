@@ -25,6 +25,8 @@ Load order matters only for new files: add `<script src="yourfile.js">` after `o
 })();
 ```
 
+Optional default loadout: `defaultEquipment: { weapon: 'LoneBarge', armor: '...', gloves: '...', kit1: '...', kit2: '...' }` (what a slot gets the first time the operator is chosen; missing or unknown entries stay empty; consumable and tactical are never defaulted) and `defaultPotential: 4` (otherwise P5 for 4 and 5 star operators, P0 for 6 star operators). Afterwards the simulator remembers each operator's potential, weapon, gear, consumable, tactical, UE setting and rule, and restores them when the operator is chosen again.
+
 `class` is one of Guard, Caster, Supporter, Striker, Vanguard, Defender (team talents filter by it). The key you use in `operators.X` is the id.
 
 ## 2. Passives: stats from talents and potentials
@@ -187,3 +189,13 @@ Add checks to `tests.js` (search for "Estella" to see the pattern). The helpers 
   - "Buff on the next ultimate, consumed with it": `give('self', 'Name', mods, 30, { armedFor: ['Ultimate'], maxStacks: 3 })` in a trigger; the stacks are active during that cast only and are consumed when it ends. If you need the number of stacks in the script: read `ability.stackCount(...)` BEFORE consuming (consuming removes their modifiers at once).
   - "Two stacks on the controlled operator, one consumed per Final Strike": the skill does `ability.addStacks(ability.controlledOperator(), 'Marks', 2, { modifiers: [], duration: 20, maxStacks: 2 })`; a trigger `{ on: 'FinalStrike', by: 'any', when: ({ simulation, now }) => simulation.controlled.stackCount('Marks', now) > 0, apply: ({ simulation, owner, now }) => { simulation.controlled.consumeStacks('Marks', 1, now); /* extra effect, e.g. */ simulation.contextFor(owner, 'ComboSkill').hit({...}); } }`.
 - **Throwing a trigger yourself**: `ability.announce('AnyEventName', { ...details })` fires an event (source = this ability) that triggers and combo `windowTriggers` can listen to with `on: 'AnyEventName'`. `ability.openComboWindow(operatorObject?)` opens a combo skill window directly.
+
+## 13. Addendum 3 (batch 4)
+- `ability.applyArtsBurst(element, { scale })`: the forced Burst's damage multiplier is multiplied by `scale` (Typhoeus' Power Shot).
+- `ability.consumeInfliction(element, maxStacks)`: takes only that many stacks, the rest stays (default: all). The `InflictionConsumed` event carries the stacks taken.
+- `ability.applyReaction('Heat', 1, { duration, dotScale })`: `dotScale` multiplies the Combustion damage over time (Laevatain P3).
+- New event `CrushDamage` (before a Crush hit, any source): `{ source, stacks, bonus }`; a trigger may change `event.bonus` (the Crush damage is multiplied by `1 + bonus`). Argent Flow's Sunderization uses it.
+- `ability.takeControl()`: the operator becomes the controlled operator (like the Switch action). `ability.extendForm(seconds)`: lengthens the running form.
+- A form's `basicAttackSequence` may be a function of the potential: `basicAttackSequence: (potential) => batk([...])`. A sequence entry may have `after(ability)`, run right after that hit (`sequence[2].after = (a) => a.applyInfliction('Heat', 1)`).
+- Own buttons that need a state (Typhoeus' `Aerial BATK`, Kay's `Salvage Weapon` / `Pick up Snack`): `customActions` with `condition(ability)` returning a reason string, or `ability.warn(...)` inside `run`. `lock` makes an action take time and block the operator.
+- Counters that should be visible (Signs, Hunting Arrows, Weapons, Melting Flame) are stacks with a long duration: `ability.addStacks(operator, 'Sign', 1, { modifiers: [], duration: 3600, maxStacks: 8 })`. A trigger can announce its own event (`announce('SignsFull')`) to open a combo window.

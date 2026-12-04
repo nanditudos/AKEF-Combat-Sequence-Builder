@@ -13,7 +13,7 @@
   const COLUMN_CLASS = ['', '', '', '', 'team-col', 'enemy-col'];
 
   const loadState = () => {
-    try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (saved && saved.team && saved.team.length === 4 && saved.actions) return saved; } catch (e) { /* ignore */ }
+    try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (saved && saved.team && saved.team.length === 4 && saved.actions) { saved.loadouts = saved.loadouts || {}; return saved; } } catch (e) { /* ignore */ }
     return B.defaultState();
   };
   let state = loadState();
@@ -78,7 +78,7 @@
     const slot = state.team[index], wrap = el('div', { class: 'cell' });
     const taken = new Set(state.team.filter((other, i) => i !== index && other.op).map((other) => other.op));
     wrap.append(select([['', '— empty slot —'], ...Object.entries(D.operators).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([key, op]) => [key, `${op.name} (${op.stars || 6}★)`, taken.has(key)])], slot.op,
-      (value) => update(() => { slot.op = value; slot.weapon = ''; slot.potential = 0; }), { class: 'opselect' }));
+      (value) => update(() => { B.selectOperator(state, index, value); }), { class: 'opselect' }));
     const operator = D.operators[slot.op];
     if (!operator) return wrap;
     const activeSets = B.slotStats(slot).activeSets;
@@ -102,10 +102,12 @@
     el('div', { class: 'field wrap' }, el('label', {}, 'Crit'), ['mean', 'median'].map((mode) => el('label', { class: 'radio', title: CRIT_HELP[mode] },
       el('input', { type: 'radio', name: 'critMode', checked: state.crit === mode, onchange: () => update(() => { state.crit = mode; }) }), mode))));
   const enemySettings = () => {
-    const enemy = D.enemies[state.enemy], cell = el('div', { class: 'cell enemy-col' });
-    cell.append(select(Object.entries(D.enemies).map(([key, item]) => [key, item.name]), state.enemy, (v) => update(() => { state.enemy = v; }), { class: 'opselect' }));
-    if (enemy) cell.append(el('div', {}, `${enemy.tier} · Lv ${enemy.level}`), el('div', {}, `HP ${fmt(enemy.hp)} · DEF ${enemy.defense}`),
-      ...Object.entries(enemy.resistance).map(([name, value]) => el('div', { class: 'dim' }, `${name} ${(1 - value / 100).toFixed(1)}`))); // shown as the wiki does: 1 - resistance / 100 // shown as the wiki does: resistance / 100
+    const enemy = E.resolveEnemy(state.enemy, state.enemyLevel), cell = el('div', { class: 'cell enemy-col' }), levels = E.enemyLevels(state.enemy);
+    cell.append(select(E.enemyList(), state.enemy, (v) => update(() => { state.enemy = v; state.enemyLevel = null; }), { class: 'opselect' }));
+    if (levels.length) cell.append(field('Level', select(levels.map((level) => [String(level), 'Lv ' + level]), String(enemy.level), (v) => update(() => { state.enemyLevel = Number(v); }), { title: 'Only the levels defined for this enemy can be chosen' })));
+    if (enemy) cell.append(el('div', {}, levels.length ? enemy.tier : `${enemy.tier}${enemy.level !== undefined ? ' · Lv ' + enemy.level : ''}`),
+      el('div', { class: enemy.hpDefined ? '' : 'bad', title: enemy.hpDefined ? '' : 'This enemy has no hp in enemies.js; a placeholder is used' }, `HP ${fmt(enemy.hp)}${enemy.hpDefined ? '' : ' (not defined)'} · DEF ${enemy.defense}`),
+      ...Object.entries(enemy.resistance).map(([name, value]) => el('div', { class: 'dim' }, `${name} ${(1 - value / 100).toFixed(1)}`))); // shown as the wiki does: 1 - resistance / 100
     cell.append(field('Stag.', numberInput(state.initialStagger, (v) => update(() => { state.initialStagger = v; }), { min: 0, title: 'Initial stagger meter' })));
     return cell;
   };
